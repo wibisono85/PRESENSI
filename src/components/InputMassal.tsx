@@ -21,7 +21,8 @@ import {
   formatLongDateIndonesian,
   getMapelHariIni,
   formatTimestamp,
-  isJumat
+  isJumat,
+  isSchoolHolidayDate
 } from '../utils/dateUtils';
 import { evaluateStatus24h, parseAndFormat24hTime } from '../utils/timeUtils';
 import { evaluateTeacherScheduleForDay, evaluateTeacherAttendanceStatus, isTeacherWajibHadir } from '../utils/scheduleTimeEvaluator';
@@ -90,8 +91,16 @@ export const InputMassal: React.FC<InputMassalProps> = ({
 
   // Effective roster for selectedDate (includes external & internal substitute assignments)
   const effectiveRoster = useMemo(
-    () => buildEffectiveAttendanceRoster(masterList, cutiList, selectedDate, jadwalList),
-    [masterList, cutiList, selectedDate, jadwalList]
+    () =>
+      buildEffectiveAttendanceRoster(
+        masterList,
+        cutiList,
+        selectedDate,
+        jadwalList,
+        settings?.attendanceRuleOverrides,
+        settings?.hariLibur
+      ),
+    [masterList, cutiList, selectedDate, jadwalList, settings]
   );
 
   // Derive day of week from selected date
@@ -99,7 +108,7 @@ export const InputMassal: React.FC<InputMassalProps> = ({
     return getHariFromDate(selectedDate);
   }, [selectedDate]);
 
-  const isHoliday = isJumat(selectedHari);
+  const isHoliday = isSchoolHolidayDate(selectedDate, settings?.hariLibur);
 
   // Fetch latest data from Google Sheets whenever selectedDate changes
   useEffect(() => {
@@ -327,7 +336,9 @@ export const InputMassal: React.FC<InputMassalProps> = ({
     if (isHoliday) {
       setSaveFeedback({
         type: 'error',
-        message: 'Presensi tidak dapat disimpan untuk Hari Jumat (Sekolah Libur).'
+        message: isJumat(selectedHari)
+          ? 'Presensi tidak dapat disimpan untuk Hari Jumat (Sekolah Libur).'
+          : `Presensi tidak dapat disimpan untuk ${formatLongDateIndonesian(selectedDate)} (Hari Libur Sekolah).`
       });
       return;
     }
@@ -520,13 +531,21 @@ export const InputMassal: React.FC<InputMassalProps> = ({
           </div>
         </div>
 
-        {/* Friday Warning Banner */}
+        {/* Friday / School Holiday Warning Banner */}
         {isHoliday && (
           <div className="mt-4 p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl flex items-center gap-3">
             <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
             <div className="text-xs">
-              <strong className="font-bold text-sm block">Hari Jumat (Sekolah Libur)</strong>
-              <span>SMP Nurul Abror Al-Robbaniyin tidak melangsungkan kegiatan belajar mengajar pada hari Jumat. Data presensi tidak dapat dicatat untuk tanggal ini.</span>
+              <strong className="font-bold text-sm block">
+                {isJumat(selectedHari)
+                  ? 'Hari Jumat (Sekolah Libur)'
+                  : `Hari Libur Sekolah (${formatLongDateIndonesian(selectedDate)})`}
+              </strong>
+              <span>
+                {isJumat(selectedHari)
+                  ? 'SMP Nurul Abror Al-Robbaniyin tidak melangsungkan kegiatan belajar mengajar pada hari Jumat. Data presensi tidak dapat dicatat untuk tanggal ini.'
+                  : 'Tanggal ini terdaftar sebagai Hari Libur Sekolah / Tanggal Merah di Pengaturan. Data presensi tidak dicatat dan Auto-Alpa dinonaktifkan.'}
+              </span>
             </div>
           </div>
         )}

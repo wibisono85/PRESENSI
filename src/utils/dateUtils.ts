@@ -135,6 +135,52 @@ export function isJumat(hari: HariSekolah): boolean {
 }
 
 /**
+ * Normalizes a list (or JSON/comma-separated string) of YYYY-MM-DD holiday dates.
+ */
+export function normalizeHolidayDates(hariLibur?: string[] | string | null): string[] {
+  if (!hariLibur) return [];
+  let rawItems: string[] = [];
+  if (Array.isArray(hariLibur)) {
+    rawItems = hariLibur.map((d) => String(d || '').trim());
+  } else if (typeof hariLibur === 'string') {
+    const trimmed = hariLibur.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          rawItems = parsed.map((d) => String(d || '').trim());
+        }
+      } catch {
+        rawItems = trimmed.split(/[\s,;]+/);
+      }
+    } else {
+      rawItems = trimmed.split(/[\s,;]+/);
+    }
+  }
+  const set = new Set<string>();
+  for (const item of rawItems) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(item)) {
+      set.add(item);
+    }
+  }
+  return Array.from(set).sort();
+}
+
+/**
+ * Checks if a YYYY-MM-DD date is a school holiday (Friday or configured Tanggal Merah / Hari Libur).
+ */
+export function isSchoolHolidayDate(
+  tanggalISO: string,
+  hariLibur?: string[] | string | null
+): boolean {
+  if (!tanggalISO) return false;
+  const hari = getHariFromDate(tanggalISO);
+  if (isJumat(hari)) return true;
+  const list = normalizeHolidayDates(hariLibur);
+  return list.includes(tanggalISO.trim());
+}
+
+/**
  * Gets date range for current week (Ahad/Sabtu to today).
  */
 export function getThisWeekRangeISO(): { startDate: string; endDate: string } {

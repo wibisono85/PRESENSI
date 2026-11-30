@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { MasterGuruStaf, LogPresensi, AppSettings, JadwalSlot, DataCutiRecord } from '../types';
-import { formatDateISO, getHariFromDate, formatLongDateIndonesian, isJumat } from '../utils/dateUtils';
+import { formatDateISO, getHariFromDate, formatLongDateIndonesian, isJumat, isSchoolHolidayDate } from '../utils/dateUtils';
 import { evaluateTeacherScheduleForDay, isTeacherWajibHadir, determineTeacherPeran, getDefaultAlpaStatus } from '../utils/scheduleTimeEvaluator';
 import { computeTeacherAutoAlpaDeadline } from '../utils/autoAlpaUtils';
 import { buildEffectiveAttendanceRoster, isCutiRecordActiveOnDate } from '../utils/cutiUtils';
@@ -103,11 +103,16 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
     }
   };
 
+  const isHolidayDate = useMemo(
+    () => isSchoolHolidayDate(selectedTanggal, effectiveSettings.hariLibur),
+    [selectedTanggal, effectiveSettings.hariLibur]
+  );
+
   // Teachers who are currently marked as Cuti on selectedTanggal
   const cutiTodayLogs = useMemo(() => {
-    if (isJumat(activeHari)) return [];
+    if (isHolidayDate) return [];
     return logs.filter((l) => l.tanggal === selectedTanggal && l.status === 'Cuti');
-  }, [logs, selectedTanggal, activeHari]);
+  }, [logs, selectedTanggal, isHolidayDate]);
 
   // Teachers covered by an active Data_Cuti entry on selectedTanggal
   const activeCutiNames = useMemo(() => {
@@ -121,8 +126,15 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
   }, [cutiList, selectedTanggal]);
 
   const effectiveRoster = useMemo(() => {
-    return buildEffectiveAttendanceRoster(masterList, cutiList, selectedTanggal, jadwalList);
-  }, [masterList, cutiList, selectedTanggal, jadwalList]);
+    return buildEffectiveAttendanceRoster(
+      masterList,
+      cutiList,
+      selectedTanggal,
+      jadwalList,
+      settings?.attendanceRuleOverrides,
+      settings?.hariLibur
+    );
+  }, [masterList, cutiList, selectedTanggal, jadwalList, settings]);
 
   const logsByName = useMemo(() => {
     const map = new Map<string, LogPresensi>();
@@ -135,13 +147,13 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
   }, [logs, selectedTanggal]);
 
   const activeSubstitutesToday = useMemo(() => {
-    if (isJumat(activeHari)) return [];
+    if (isHolidayDate) return [];
     return effectiveRoster.filter((m) => m.substitutingFor && m.substitutingFor.length > 0);
-  }, [effectiveRoster, activeHari]);
+  }, [effectiveRoster, isHolidayDate]);
 
   // Determine who has NOT submitted attendance on selectedTanggal based on role-based rules
   const unmarkedList = useMemo(() => {
-    if (isJumat(activeHari)) return [];
+    if (isHolidayDate) return [];
 
     const recordedNames = new Set(
       logs.filter((l) => l.tanggal === selectedTanggal).map((l) => l.nama.trim().toLowerCase())
@@ -153,12 +165,12 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
       if (recordedNames.has(norm)) return false;
       if (activeCutiNames.has(norm)) return false;
 
-      if (m.isTempSubstitute || showAllUnscheduled) return true;
+      if (m.isTempSubstitute || (m.substitutingFor && m.substitutingFor.length > 0) || showAllUnscheduled) return true;
 
       // Staf, Guru BK & Ganda selalu wajib hadir; Guru hanya bila punya sesi mengajar hari itu (atau guruTanpaJadwalWajibHadir = true)
       return isTeacherWajibHadir(m, activeHari, jadwalList, settings?.guruTanpaJadwalWajibHadir, settings?.attendanceRuleOverrides);
     });
-  }, [effectiveRoster, logs, activeCutiNames, selectedTanggal, activeHari, showAllUnscheduled, jadwalList, settings]);
+  }, [effectiveRoster, logs, activeCutiNames, selectedTanggal, activeHari, showAllUnscheduled, jadwalList, settings, isHolidayDate]);
 
   // Filtered unmarked list
   const filteredUnmarked = useMemo(() => {
@@ -210,7 +222,7 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
               }}
               className="w-full sm:w-auto px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-700 font-medium focus:ring-2 focus:ring-[#2F5597]"
             />
-            {onRunAutoAlpa && !isJumat(activeHari) && selectedTanggal <= todayISO && (
+            {onRunAutoAlpa && !isHolidayDate && selectedTanggal <= todayISO && (
               <button
                 type="button"
                 disabled={isProcessingAutoAlpa}
@@ -230,7 +242,7 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
         </div>
 
         {/* Info Banner Auto-Alpa */}
-        {!isJumat(activeHari) && settings?.autoAlpaEnabled !== false && (
+        {!isHolidayDate && settings?.autoAlpaEnabled !== false && (
           <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl text-[11px] text-blue-950 flex items-start gap-2">
             <Clock className="w-4 h-4 text-[#2F5597] shrink-0 mt-0.5" />
             <span className="leading-relaxed">
@@ -252,11 +264,15 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
           </div>
         )}
 
-        {/* Friday warning */}
-        {isJumat(activeHari) ? (
+        {/* Friday / School Holiday warning */}
+        {isHolidayDate ? (
           <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2.5 text-xs text-rose-800">
             <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>Hari Jumat adalah hari libur sekolah. Tidak ada kewajiban presensi.</span>
+            <span>
+              {isJumat(activeHari)
+                ? 'Hari Jumat adalah hari libur sekolah. Tidak ada kewajiban presensi.'
+                : `Tanggal ${formatLongDateIndonesian(selectedTanggal)} terdaftar sebagai Hari Libur Sekolah. Tidak ada kewajiban presensi dan Auto-Alpa dinonaktifkan.`}
+            </span>
           </div>
         ) : (
           <div className="space-y-3 pt-3 border-t border-slate-100">
@@ -300,7 +316,7 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
           </div>
         )}
         {/* Panel Pengingat Grup WhatsApp Sekolah (Pukul 08:30 WIB) */}
-        {!isJumat(activeHari) && (
+        {!isHolidayDate && (
           <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-start gap-2.5">

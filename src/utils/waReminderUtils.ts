@@ -7,7 +7,7 @@ import {
   MasterGuruStaf
 } from '../types';
 import { buildEffectiveAttendanceRoster, isCutiRecordActiveOnDate } from './cutiUtils';
-import { formatLongDateIndonesian, getHariFromDate, isJumat } from './dateUtils';
+import { formatLongDateIndonesian, getHariFromDate, isSchoolHolidayDate } from './dateUtils';
 import { computeTeacherAutoAlpaDeadline } from './autoAlpaUtils';
 import { evaluateTeacherScheduleForDay, isTeacherWajibHadir } from './scheduleTimeEvaluator';
 import { timeToMinutes } from './timeUtils';
@@ -51,7 +51,7 @@ export function computeBelumAbsenWaSummary(params: {
   const reminderJam = (settings.waReminderJam || '08:30').trim();
   const reminderMins = timeToMinutes(reminderJam) ?? 510; // 08:30
 
-  if (isJumat(hari)) {
+  if (isSchoolHolidayDate(tanggal, settings.hariLibur)) {
     return {
       tanggal,
       hari,
@@ -66,7 +66,14 @@ export function computeBelumAbsenWaSummary(params: {
     };
   }
 
-  const effectiveRoster = buildEffectiveAttendanceRoster(masterList, cutiList, tanggal, jadwalList);
+  const effectiveRoster = buildEffectiveAttendanceRoster(
+    masterList,
+    cutiList,
+    tanggal,
+    jadwalList,
+    settings.attendanceRuleOverrides,
+    settings.hariLibur
+  );
   const recordedNames = new Set(
     logs.filter((l) => l.tanggal === tanggal && l.nama).map((l) => l.nama.trim().toLowerCase())
   );
@@ -112,7 +119,26 @@ export function computeBelumAbsenWaSummary(params: {
       settings.guruTanpaJadwalWajibHadir,
       settings.attendanceRuleOverrides
     );
-    if (!wajibHadir) continue;
+    if (!wajibHadir) {
+      if (m.substitutingFor && m.substitutingFor.length > 0) {
+        const subText = m.substitutingFor
+          .map((s) => `${s.guruCutiNama}${s.classNote ? ` (${s.classNote})` : ''}`)
+          .join(', ');
+        penggantiList.push({
+          nama: m.nama,
+          jabatan: m.jabatan,
+          peran: 'Guru Pengganti',
+          isTempSubstitute: false,
+          substituteForText: subText || undefined,
+          jamMasukSeharusnya: settings.jamMasukThreshold || '07:25',
+          deadlineTime: null,
+          hasTeachingToday: false,
+          ringkasanJadwal: `Menggantikan ${subText}`,
+          kategori: 'pengganti'
+        });
+      }
+      continue;
+    }
 
     const deadlineInfo = computeTeacherAutoAlpaDeadline(m, hari, settings, jadwalList);
     const scheduleEval = evaluateTeacherScheduleForDay(
@@ -283,7 +309,7 @@ export function computeDailyRekapWaSummary(params: {
   const { masterList, logs, cutiList, settings, jadwalList, tanggal } = params;
   const hari = getHariFromDate(tanggal) as HariSekolah;
 
-  if (isJumat(hari)) {
+  if (isSchoolHolidayDate(tanggal, settings.hariLibur)) {
     return {
       tanggal,
       hari,

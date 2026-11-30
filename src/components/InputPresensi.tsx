@@ -7,7 +7,8 @@ import {
   getHariFromDate,
   getMapelHariIni,
   formatLongDateIndonesian,
-  isJumat
+  isJumat,
+  isSchoolHolidayDate
 } from '../utils/dateUtils';
 import { evaluateStatus24h } from '../utils/timeUtils';
 import {
@@ -171,15 +172,26 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
     }
   }, [initialMode]);
 
-  // Derived current day name & mapel
+  // Derived current day name & holiday check
   const activeHari: HariSekolah = useMemo(() => {
     return getHariFromDate(selectedTanggal);
   }, [selectedTanggal]);
 
+  const isHolidayDate = useMemo(() => {
+    return isSchoolHolidayDate(selectedTanggal, settings?.hariLibur);
+  }, [selectedTanggal, settings?.hariLibur]);
+
   // Effective roster for Quick/Manual (includes temporary external substitutes active on selectedTanggal)
   const effectiveRoster = useMemo(() => {
-    return buildEffectiveAttendanceRoster(masterList, cutiList, selectedTanggal, jadwalList);
-  }, [masterList, cutiList, selectedTanggal, jadwalList]);
+    return buildEffectiveAttendanceRoster(
+      masterList,
+      cutiList,
+      selectedTanggal,
+      jadwalList,
+      settings?.attendanceRuleOverrides,
+      settings?.hariLibur
+    );
+  }, [masterList, cutiList, selectedTanggal, jadwalList, settings]);
 
   // Teachers filtered according to schedule on active Hari (in Cuti mode, always allow picking any permanent teacher/staff)
   const baseTeachersOnDay = useMemo(() => {
@@ -188,6 +200,7 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
     return effectiveRoster.filter(
       (m) =>
         m.isTempSubstitute ||
+        Boolean(m.substitutingFor && m.substitutingFor.length > 0) ||
         isTeacherWajibHadir(m, activeHari, jadwalList, settings?.guruTanpaJadwalWajibHadir, settings?.attendanceRuleOverrides)
     );
   }, [masterList, effectiveRoster, activeHari, showAllTeachers, jadwalList, settings, inputMode]);
@@ -358,8 +371,13 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
       return;
     }
 
-    if (isJumat(activeHari)) {
-      setToastMessage({ type: 'error', text: 'Presensi tidak dapat dicatat pada hari Jumat (Sekolah Libur).' });
+    if (isHolidayDate) {
+      setToastMessage({
+        type: 'error',
+        text: isJumat(activeHari)
+          ? 'Presensi tidak dapat dicatat pada hari Jumat (Sekolah Libur).'
+          : `Presensi tidak dapat dicatat pada tanggal ${formatLongDateIndonesian(selectedTanggal)} (Hari Libur Sekolah).`
+      });
       return;
     }
 
@@ -401,8 +419,13 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
       return;
     }
 
-    if (isJumat(activeHari)) {
-      setToastMessage({ type: 'error', text: 'Presensi tidak dapat dicatat pada hari Jumat (Sekolah Libur).' });
+    if (isHolidayDate) {
+      setToastMessage({
+        type: 'error',
+        text: isJumat(activeHari)
+          ? 'Presensi tidak dapat dicatat pada hari Jumat (Sekolah Libur).'
+          : `Presensi tidak dapat dicatat pada tanggal ${formatLongDateIndonesian(selectedTanggal)} (Hari Libur Sekolah).`
+      });
       return;
     }
 
@@ -770,15 +793,20 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
             </div>
           </div>
 
-          {/* Friday Warning */}
-          {isJumat(activeHari) && (
+          {/* Friday / School Holiday Warning */}
+          {isHolidayDate && (
             <div className="mt-4 p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-3 text-rose-800 text-xs sm:text-sm">
               <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
               <div>
-                <span className="font-bold">Sekolah Libur pada Hari Jumat!</span>
+                <span className="font-bold">
+                  {isJumat(activeHari)
+                    ? 'Sekolah Libur pada Hari Jumat!'
+                    : `Hari Libur Sekolah (${formatLongDateIndonesian(selectedTanggal)})!`}
+                </span>
                 <p className="text-rose-700 mt-0.5">
-                  SMP Nurul Abror Al-Robbaniyin tidak menyelenggarakan kegiatan belajar mengajar pada hari Jumat.
-                  Silakan pilih tanggal lain untuk mencatat kehadiran.
+                  {isJumat(activeHari)
+                    ? 'SMP Nurul Abror Al-Robbaniyin tidak menyelenggarakan kegiatan belajar mengajar pada hari Jumat. Silakan pilih tanggal lain untuk mencatat kehadiran.'
+                    : 'Tanggal ini terdaftar sebagai Hari Libur Sekolah / Tanggal Merah di Pengaturan. Presensi harian & Auto-Alpa dinonaktifkan pada tanggal ini.'}
                 </p>
               </div>
             </div>
@@ -992,7 +1020,7 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
               setToastMessage(null);
               setDuplicateWarning(null);
             }}
-            disabled={inputMode !== 'cuti' && isJumat(activeHari)}
+            disabled={inputMode !== 'cuti' && isHolidayDate}
             className="w-full px-4 py-3 bg-slate-50 border border-slate-300 rounded-xl text-sm sm:text-base text-slate-800 font-semibold focus:ring-2 focus:ring-[#2F5597] focus:outline-none disabled:opacity-50"
           >
             <option value="">-- Pilih Guru atau Staf --</option>
@@ -1132,7 +1160,7 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
             <button
               type="button"
               id="btn-catat-sekarang"
-              disabled={!selectedNama || isSubmitting || isJumat(activeHari) || Boolean(activeCutiForSelected)}
+              disabled={!selectedNama || isSubmitting || isHolidayDate || Boolean(activeCutiForSelected)}
               onClick={handleQuickSubmit}
               className="w-full py-4 px-6 bg-[#2F5597] hover:bg-[#244378] text-white font-bold text-base sm:text-lg rounded-2xl shadow-md transition-all flex items-center justify-center gap-3 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -1286,7 +1314,7 @@ export const InputPresensi: React.FC<InputPresensiProps> = ({
             <button
               type="submit"
               id="btn-simpan-manual"
-              disabled={!selectedNama || isSubmitting || isJumat(activeHari) || Boolean(activeCutiForSelected)}
+              disabled={!selectedNama || isSubmitting || isHolidayDate || Boolean(activeCutiForSelected)}
               className="w-full py-3 px-4 bg-[#2F5597] hover:bg-[#244378] text-white font-bold rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 text-sm disabled:opacity-50"
             >
               <Send className="w-4 h-4" />

@@ -7,7 +7,7 @@ import {
   MasterGuruStaf,
   StatusPresensi
 } from '../types';
-import { formatDateISO, getHariFromDate, isJumat } from './dateUtils';
+import { formatDateISO, getHariFromDate, isJumat, isSchoolHolidayDate } from './dateUtils';
 import {
   evaluateTeacherScheduleForDay,
   getDefaultAlpaStatus,
@@ -146,7 +146,12 @@ function isCoveredByActiveCuti(
   return false;
 }
 
-function getRecentSchoolDates(startIso: string, endIso: string, maxDays: number = 7): string[] {
+function getRecentSchoolDates(
+  startIso: string,
+  endIso: string,
+  maxDays: number = 7,
+  hariLibur?: string[]
+): string[] {
   const dates: string[] = [];
   if (!startIso || !endIso || startIso > endIso) return dates;
 
@@ -156,8 +161,7 @@ function getRecentSchoolDates(startIso: string, endIso: string, maxDays: number 
   for (let i = 0; i < maxDays; i++) {
     const iso = formatDateISO(cur);
     if (iso < startIso) break;
-    const hari = getHariFromDate(iso);
-    if (!isJumat(hari)) {
+    if (!isSchoolHolidayDate(iso, hariLibur)) {
       dates.push(iso);
     }
     cur.setDate(cur.getDate() - 1);
@@ -196,7 +200,7 @@ export function computeMissingAutoAlpaLogs(params: {
   const datesToCheck =
     targetDates && targetDates.length > 0
       ? targetDates.filter((d) => d && d <= todayISO)
-      : getRecentSchoolDates(startDate, todayISO, 7);
+      : getRecentSchoolDates(startDate, todayISO, 7, settings.hariLibur);
 
   if (datesToCheck.length === 0) return [];
 
@@ -211,7 +215,7 @@ export function computeMissingAutoAlpaLogs(params: {
 
   for (const tanggal of datesToCheck) {
     const hari = getHariFromDate(tanggal);
-    if (isJumat(hari)) continue;
+    if (isSchoolHolidayDate(tanggal, settings.hariLibur)) continue;
     if (tanggal > todayISO) continue;
 
     const isToday = tanggal === todayISO;

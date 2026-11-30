@@ -102,8 +102,16 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
   const hariIni = getHariFromDate(todayISO) as HariSekolah;
 
   const effectiveRoster = useMemo(
-    () => buildEffectiveAttendanceRoster(masterList, cutiList, todayISO, jadwalList),
-    [masterList, cutiList, todayISO, jadwalList]
+    () =>
+      buildEffectiveAttendanceRoster(
+        masterList,
+        cutiList,
+        todayISO,
+        jadwalList,
+        settings.attendanceRuleOverrides,
+        settings.hariLibur
+      ),
+    [masterList, cutiList, todayISO, jadwalList, settings]
   );
 
   // --- EXECUTE KIOSK PIKET SCAN (METODE 2) ---

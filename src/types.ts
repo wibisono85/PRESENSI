@@ -195,6 +195,7 @@ export interface AppSettings {
   autoAlpaCutoffMode?: 'setelah_jam_masuk' | 'batas_akhir_tetap'; // Default: 'setelah_jam_masuk'
   autoAlpaBatasAkhirJam?: string; // e.g. '09:00' when autoAlpaCutoffMode === 'batas_akhir_tetap'
   autoAlpaMulaiTanggal?: string; // YYYY-MM-DD: tanggal mulai berlakunya pencatatan otomatis
+  hariLibur?: string[]; // Daftar tanggal libur sekolah / tanggal merah (YYYY-MM-DD) selain hari Jumat
   whatsappGroupUrl?: string; // Link Grup WhatsApp Resmi Sekolah
   waReminderEnabled?: boolean; // Aktifkan pengingat otomatis pukul 08:30 WIB
   waReminderJam?: string; // Default '08:30'

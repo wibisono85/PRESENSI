@@ -1,6 +1,6 @@
 import { MasterGuruStaf, HariSekolah, StatusPresensi, AppSettings, JadwalSlot, AttendanceRuleMode } from '../types';
 import { timeToMinutes, minutesToTime, evaluateStatus24h } from './timeUtils';
-import { buildMapelString, isJadwalTidakDitemukan, cariKodeGuru, slotsDariOfficial } from './jadwalEngine';
+import { buildMapelString, isJadwalTidakDitemukan, cariKodeGuru, slotsDariOfficial, filterActiveTermSlots, normalizeTeacherNameStrict } from './jadwalEngine';
 
 export const KODE_MAPEL_MAP: Record<string, string> = {
   'A': 'PKN',
@@ -519,6 +519,17 @@ export function isStructuralOrStaffJabatan(jabatan?: string): boolean {
   return false;
 }
 
+export function isTeachingJabatan(jabatan?: string): boolean {
+  const j = (jabatan || '').trim().toLowerCase();
+  if (!j) return false;
+  return (
+    j.includes('guru') ||
+    j.includes('wali kelas') ||
+    j.includes('pengajar') ||
+    j.includes('mapel')
+  );
+}
+
 export function getTeacherAttendanceOverride(
   teacher: MasterGuruStaf | string,
   attendanceRuleOverrides?: Record<string, AttendanceRuleMode>
@@ -549,11 +560,15 @@ export function resolveTeacherAttendanceRule(
   attendanceRuleOverrides?: Record<string, AttendanceRuleMode>
 ): ResolvedAttendanceRule {
   const kodeGuru = cariKodeGuru(teacher);
-  let hasSlotInJadwal = false;
-  if (kodeGuru !== null) {
-    const slots = jadwal && jadwal.length > 0 ? jadwal : slotsDariOfficial();
-    hasSlotInJadwal = slots.some((s) => s.kodeGuru === kodeGuru);
-  }
+  const teacherNormStrict = normalizeTeacherNameStrict(teacher.nama);
+  const slots = jadwal && jadwal.length > 0 ? filterActiveTermSlots(jadwal) : slotsDariOfficial();
+  const hasSlotInJadwal = slots.some((s) => {
+    if (kodeGuru !== null && s.kodeGuru === kodeGuru) return true;
+    if (teacherNormStrict && s.namaGuru) {
+      return normalizeTeacherNameStrict(s.namaGuru) === teacherNormStrict;
+    }
+    return false;
+  });
 
   const isBk =
     isGuruBkJabatan(teacher.jabatan) ||
@@ -675,6 +690,18 @@ export function resolveTeacherAttendanceRule(
       isGuruBk: false,
       isExplicitOverride: false,
       hasSlotInJadwal
+    };
+  }
+
+  // Guru tanpa jadwal mengajar aktif (tetapi berjabatan Guru & bukan Staf Struktural)
+  // tetap berstatus Guru / sesuai_jadwal agar tidak dipaksa wajib hadir setiap hari.
+  if (!isStructuralOrStaffJabatan(teacher.jabatan) && isTeachingJabatan(teacher.jabatan)) {
+    return {
+      peran: 'Guru',
+      ruleMode: 'sesuai_jadwal',
+      isGuruBk: false,
+      isExplicitOverride: false,
+      hasSlotInJadwal: false
     };
   }
 

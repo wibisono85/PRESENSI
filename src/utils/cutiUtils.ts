@@ -1,10 +1,11 @@
 import { AttendanceRuleMode, DataCutiRecord, HariSekolah, JadwalSlot, LogPresensi, MasterGuruStaf, SubstituteAssignment } from '../types';
-import { getHariFromDate, isJumat, formatLongDateIndonesian, formatTimestamp, getMapelHariIni } from './dateUtils';
+import { getHariFromDate, isJumat, isSchoolHolidayDate, formatLongDateIndonesian, formatTimestamp, getMapelHariIni } from './dateUtils';
 import {
   determineTeacherPeran,
   evaluateTeacherScheduleForDay,
   isTeacherWajibHadir,
   ParsedSesiPelajaran,
+  resolveTeacherAttendanceRule,
   TeacherDailyScheduleEvaluation
 } from './scheduleTimeEvaluator';
 import { cleanTeacherName } from './qrAndGeoUtils';
@@ -235,8 +236,9 @@ export function buildMissingDailyCutiLogs(params: {
   jadwalList?: JadwalSlot[];
   guruTanpaJadwalWajibHadir?: boolean;
   attendanceRuleOverrides?: Record<string, AttendanceRuleMode>;
+  hariLibur?: string[];
 }): LogPresensi[] {
-  const { cutiRecords, existingLogs, masterList, threshold, jadwalList, guruTanpaJadwalWajibHadir, attendanceRuleOverrides } = params;
+  const { cutiRecords, existingLogs, masterList, threshold, jadwalList, guruTanpaJadwalWajibHadir, attendanceRuleOverrides, hariLibur } = params;
   if (!cutiRecords || cutiRecords.length === 0) return [];
 
   const existingKeys = new Set<string>();
@@ -269,12 +271,15 @@ export function buildMissingDailyCutiLogs(params: {
     const range = enumerateSchoolDatesInRange(rec.tanggalMulai, endDate, 180);
     if (!range.valid || range.schoolDates.length === 0) continue;
 
+    const nonHolidayDates = range.schoolDates.filter((d) => !isSchoolHolidayDate(d.tanggal, hariLibur));
+    if (nonHolidayDates.length === 0) continue;
+
     const normName = rec.nama.trim().toLowerCase();
     const teacher = masterByName.get(normName);
 
-    let targetDates = range.schoolDates;
+    let targetDates = nonHolidayDates;
     if (rec.cakupan === 'wajib_hadir' && teacher) {
-      const wajibOnly = range.schoolDates.filter((d) =>
+      const wajibOnly = nonHolidayDates.filter((d) =>
         isTeacherWajibHadir(teacher, d.hari, jadwalList, guruTanpaJadwalWajibHadir, attendanceRuleOverrides)
       );
       if (wajibOnly.length > 0) {
@@ -520,7 +525,9 @@ export function buildEffectiveAttendanceRoster(
   masterList: MasterGuruStaf[],
   cutiList: DataCutiRecord[] = [],
   targetDateISO: string,
-  _jadwalList?: JadwalSlot[]
+  jadwalList?: JadwalSlot[],
+  attendanceRuleOverrides?: Record<string, AttendanceRuleMode>,
+  hariLibur?: string[]
 ): MasterGuruStaf[] {
   const cloned: MasterGuruStaf[] = masterList.map((m) => ({
     ...m,
@@ -530,6 +537,12 @@ export function buildEffectiveAttendanceRoster(
   if (!cutiList || cutiList.length === 0 || !targetDateISO) {
     return cloned;
   }
+
+  if (isSchoolHolidayDate(targetDateISO, hariLibur)) {
+    return cloned;
+  }
+
+  const targetHari = getHariFromDate(targetDateISO);
 
   const masterByKey = new Map<string, MasterGuruStaf>();
   for (const m of cloned) {
@@ -547,8 +560,33 @@ export function buildEffectiveAttendanceRoster(
     if (parsedSubs.length === 0) continue;
 
     const guruCuti = masterByKey.get(cleanTeacherName(rec.nama) || rec.nama.trim().toLowerCase());
+    const guruCutiRule = guruCuti
+      ? resolveTeacherAttendanceRule(guruCuti, jadwalList, undefined, attendanceRuleOverrides)
+      : null;
+    const guruCutiSchedule = guruCuti
+      ? evaluateTeacherScheduleForDay(guruCuti, targetHari, '07:25', jadwalList, attendanceRuleOverrides)
+      : null;
+    const guruCutiHasTeachingToday = Boolean(
+      guruCutiSchedule && guruCutiSchedule.hasTeachingSchedule && guruCutiSchedule.sesiList.length > 0
+    );
+    const guruCutiHasDailyDuty = Boolean(
+      guruCutiRule && (guruCutiRule.ruleMode === 'wajib_harian' || guruCutiRule.ruleMode === 'ganda')
+    );
 
     for (const sub of parsedSubs) {
+      // Only activate substitute assignment on targetDateISO if guruCuti actually has duty/classes on targetDateISO
+      if (guruCuti) {
+        if (sub.classNote) {
+          if (!guruCutiHasTeachingToday) continue;
+          const matchingSessions = guruCutiSchedule!.sesiList.filter((s) =>
+            doesSesiMatchClassNote(s.kelas, sub.classNote)
+          );
+          if (matchingSessions.length === 0) continue;
+        } else if (!guruCutiHasTeachingToday && !guruCutiHasDailyDuty) {
+          continue;
+        }
+      }
+
       const assignment: SubstituteAssignment = {
         cutiId: rec.id,
         guruCutiNama: rec.nama,
@@ -566,6 +604,7 @@ export function buildEffectiveAttendanceRoster(
         : masterByKey.get(subKey);
 
       if (existingMaster) {
+        if (isSameTeacherName(existingMaster.nama, rec.nama)) continue;
         if (!existingMaster.substitutingFor) existingMaster.substitutingFor = [];
         const dup = existingMaster.substitutingFor.some((a) => a.cutiId === assignment.cutiId);
         if (!dup) {
@@ -706,10 +745,8 @@ export function getSubstitutedSchedulesForDay(params: {
       const filtered = scheduleEval.sesiList.filter((s) =>
         doesSesiMatchClassNote(s.kelas, assignment.classNote)
       );
-      if (filtered.length > 0) {
-        matchedSesiList = filtered;
-        isClassFiltered = filtered.length < scheduleEval.sesiList.length;
-      }
+      matchedSesiList = filtered;
+      isClassFiltered = filtered.length < scheduleEval.sesiList.length;
     }
 
     groups.push({

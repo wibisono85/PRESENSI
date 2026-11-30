@@ -359,7 +359,8 @@ export default function App() {
       threshold: settings.jamMasukThreshold || '07:25',
       jadwalList,
       guruTanpaJadwalWajibHadir: settings.guruTanpaJadwalWajibHadir,
-      attendanceRuleOverrides: settings.attendanceRuleOverrides
+      attendanceRuleOverrides: settings.attendanceRuleOverrides,
+      hariLibur: settings.hariLibur
     });
 
     let addedLogs = 0;
@@ -411,7 +412,8 @@ export default function App() {
       threshold: settings.jamMasukThreshold || '07:25',
       jadwalList,
       guruTanpaJadwalWajibHadir: settings.guruTanpaJadwalWajibHadir,
-      attendanceRuleOverrides: settings.attendanceRuleOverrides
+      attendanceRuleOverrides: settings.attendanceRuleOverrides,
+      hariLibur: settings.hariLibur
     });
 
     if (missingDailyLogs.length > 0 && settings.webAppUrl && res.syncedToSheet) {

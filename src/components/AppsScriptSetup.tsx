@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { APPS_SCRIPT_CODE, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus } from '../utils/googleAppsScript';
 import { DEFAULT_SCHOOL_COORDS } from '../utils/qrAndGeoUtils';
 import { resolveTeacherAttendanceRule } from '../utils/scheduleTimeEvaluator';
+import { formatLongDateIndonesian, normalizeHolidayDates } from '../utils/dateUtils';
 import { AppSettings, AttendanceRuleMode, JadwalSlot, MasterGuruStaf } from '../types';
 import {
   Settings,
@@ -25,7 +26,10 @@ import {
   Search,
   RotateCcw,
   BellRing,
-  Send
+  Send,
+  CalendarOff,
+  Plus,
+  X
 } from 'lucide-react';
 
 interface AppsScriptSetupProps {
@@ -111,6 +115,12 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
   const [autoAlpaMulaiTanggal, setAutoAlpaMulaiTanggal] = useState<string>(
     settings.autoAlpaMulaiTanggal || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`
   );
+  const [hariLibur, setHariLibur] = useState<string[]>(() => normalizeHolidayDates(settings.hariLibur));
+  const [newLiburDate, setNewLiburDate] = useState<string>('');
+
+  useEffect(() => {
+    setHariLibur(normalizeHolidayDates(settings.hariLibur));
+  }, [settings.hariLibur]);
 
   const [copied, setCopied] = useState<boolean>(false);
   const [isTesting, setIsTesting] = useState<boolean>(false);
@@ -179,6 +189,7 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
         autoAlpaCutoffMode,
         autoAlpaBatasAkhirJam: autoAlpaBatasAkhirJam.trim() || '09:00',
         autoAlpaMulaiTanggal: autoAlpaMulaiTanggal.trim(),
+        hariLibur: normalizeHolidayDates(hariLibur),
         whatsappGroupUrl: whatsappGroupUrl.trim() || DEFAULT_WHATSAPP_GROUP_URL,
         waReminderEnabled,
         waReminderJam: waReminderJam.trim() || '08:30',
@@ -718,6 +729,68 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Daftar Hari Libur Sekolah / Tanggal Merah (Selain Jumat) */}
+            <div className="bg-white p-3.5 rounded-xl border border-rose-100 space-y-2.5">
+              <div className="flex items-start gap-2">
+                <CalendarOff className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <h5 className="text-xs font-bold text-slate-800">
+                    Daftar Hari Libur Sekolah / Tanggal Merah (Selain Hari Jumat)
+                  </h5>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                    Hari <strong>Jumat</strong> otomatis libur setiap pekan. Tambahkan tanggal libur nasional, libur semester, atau libur khusus sekolah di sini agar Auto-Alpa dan Pengingat WA <strong>tidak berjalan</strong> pada tanggal tersebut (klik <strong>Simpan Pengaturan</strong> setelah mengubah).
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="date"
+                  value={newLiburDate}
+                  onChange={(e) => setNewLiburDate(e.target.value)}
+                  className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
+                />
+                <button
+                  type="button"
+                  disabled={!newLiburDate}
+                  onClick={() => {
+                    if (!newLiburDate) return;
+                    setHariLibur((prev) => normalizeHolidayDates([...prev, newLiburDate]));
+                    setNewLiburDate('');
+                  }}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 transition cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Tanggal Libur</span>
+                </button>
+              </div>
+
+              {hariLibur.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {hariLibur.map((tgl) => (
+                    <span
+                      key={tgl}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-900 text-[11px] font-bold"
+                    >
+                      <span>{formatLongDateIndonesian(tgl)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setHariLibur((prev) => prev.filter((d) => d !== tgl))}
+                        className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                        title="Hapus tanggal libur ini"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400 italic">
+                  Belum ada tanggal libur tambahan (saat ini hanya Hari Jumat yang otomatis libur).
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Quota Settings Section */}

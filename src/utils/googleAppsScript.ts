@@ -1,6 +1,7 @@
 import { AppSettings, AttendanceRuleMode, DataCutiRecord, DataSpRecord, JadwalSlot, LogPresensi, MasterGuruStaf, SpJenisDokumen, SpPenerbit, SpStatusTindakLanjut, SpTahap, StatusPresensi, TestApiResponse } from '../types';
 import { DEFAULT_MASTER_GURU_STAF } from '../data/defaultMaster';
 import { parseAndFormat24hTime } from './timeUtils';
+import { normalizeHolidayDates } from './dateUtils';
 import { DEFAULT_SCHOOL_COORDS, normalizeCoordinate } from './qrAndGeoUtils';
 import { getLocalJadwal, saveLocalJadwal, cariKodeGuru } from './jadwalEngine';
 
@@ -271,7 +272,8 @@ function doPost(e) {
           }
         }
 
-        // Lindungi guru yang memiliki data Cuti aktif
+        // Lindungi guru yang memiliki data Cuti aktif & lewati Hari Jumat / Hari Libur Sekolah
+        var batchCfg = getSettingsData(ss) || {};
         var activeCutiList = getCutiData(ss).filter(function(c) {
           return !c.statusPengajuan || c.statusPengajuan === 'Aktif';
         });
@@ -282,7 +284,11 @@ function doPost(e) {
           var alItem = autoLogs[al];
           if (!alItem || !alItem.nama || !alItem.tanggal) continue;
           var alNamaNorm = String(alItem.nama).trim().toLowerCase();
-          var alTglStr = String(alItem.tanggal).trim();
+          var alTglStr = formatDate(alItem.tanggal).trim();
+          if (isHolidayDateGs(alTglStr, batchCfg)) {
+            skippedAuto++;
+            continue;
+          }
           var alKey = alNamaNorm + '_' + alTglStr;
           if (existKeyMap[alKey]) {
             skippedAuto++;
@@ -1156,6 +1162,69 @@ function formatMinutesGs(mins) {
   return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
 }
 
+function getSchoolTimeZone(ss) {
+  var rawTz = ss ? String(ss.getSpreadsheetTimeZone() || '').trim() : '';
+  if (!rawTz || rawTz === 'GMT' || rawTz === 'UTC' || rawTz.indexOf('America/') === 0 || rawTz.indexOf('US/') === 0 || rawTz.indexOf('Europe/') === 0) {
+    return 'Asia/Jakarta';
+  }
+  return rawTz;
+}
+
+function getHariFromIsoGs(isoDate) {
+  var parts = String(isoDate || '').trim().split('-');
+  if (parts.length !== 3) return '';
+  var d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10)));
+  var dayNames = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  return dayNames[d.getUTCDay()] || '';
+}
+
+function getJakartaNowParts(ss) {
+  var tz = getSchoolTimeZone(ss);
+  var now = new Date();
+  var todayISO = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
+  var isoDay = parseInt(Utilities.formatDate(now, tz, 'u'), 10); // 1=Senin..5=Jumat,6=Sabtu,7=Ahad
+  var isoDayMap = { 1: 'Senin', 2: 'Selasa', 3: 'Rabu', 4: 'Kamis', 5: 'Jumat', 6: 'Sabtu', 7: 'Ahad' };
+  var hariIni = isoDayMap[isoDay] || getHariFromIsoGs(todayISO);
+  var hh = parseInt(Utilities.formatDate(now, tz, 'HH'), 10) || 0;
+  var mm = parseInt(Utilities.formatDate(now, tz, 'mm'), 10) || 0;
+  return {
+    tz: tz,
+    now: now,
+    todayISO: todayISO,
+    hariIni: hariIni,
+    nowMins: hh * 60 + mm
+  };
+}
+
+function parseHolidayListGs(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map(function(d) { return String(d || '').trim(); }).filter(function(d) { return /^\\d{4}-\\d{2}-\\d{2}$/.test(d); });
+  }
+  var str = String(raw || '').trim();
+  if (!str) return [];
+  var items = [];
+  if (str.charAt(0) === '[') {
+    try {
+      var parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) items = parsed;
+    } catch (e) {
+      items = str.split(/[\\s,;]+/);
+    }
+  } else {
+    items = str.split(/[\\s,;]+/);
+  }
+  return items.map(function(d) { return String(d || '').trim(); }).filter(function(d) { return /^\\d{4}-\\d{2}-\\d{2}$/.test(d); });
+}
+
+function isHolidayDateGs(isoDate, cfg) {
+  var clean = String(isoDate || '').trim();
+  if (!clean) return false;
+  if (getHariFromIsoGs(clean) === 'Jumat') return true;
+  var list = parseHolidayListGs(cfg ? cfg.hariLibur : '');
+  return list.indexOf(clean) > -1;
+}
+
 /**
  * Mengisi otomatis status "Alpa / Tidak Hadir" bagi Guru & Staf wajib hadir
  * yang belum melakukan presensi melebihi grace period (default +90 menit).
@@ -1170,12 +1239,10 @@ function prosesAutoAlpaHarian() {
     return 0;
   }
 
-  var tz = ss.getSpreadsheetTimeZone() || 'Asia/Jakarta';
-  var now = new Date();
-  var todayISO = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-  var dayNames = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-  var hariIni = dayNames[now.getDay()];
-  if (hariIni === 'Jumat') return 0;
+  var nowParts = getJakartaNowParts(ss);
+  var todayISO = nowParts.todayISO;
+  var hariIni = nowParts.hariIni;
+  if (hariIni === 'Jumat' || isHolidayDateGs(todayISO, cfg)) return 0;
 
   var startDate = String(cfg.autoAlpaMulaiTanggal || todayISO).trim();
   if (startDate && todayISO < startDate) return 0;
@@ -1193,7 +1260,7 @@ function prosesAutoAlpaHarian() {
     try { overrides = JSON.parse(cfg.attendanceRuleOverrides); } catch (e) {}
   }
 
-  var nowMins = now.getHours() * 60 + now.getMinutes();
+  var nowMins = nowParts.nowMins;
   var masterList = getMasterData(ss);
   var logs = getLogData(ss);
   var cutiList = getCutiData(ss).filter(function(c) { return !c.statusPengajuan || c.statusPengajuan === 'Aktif'; });
@@ -1253,7 +1320,9 @@ function prosesAutoAlpaHarian() {
         var isStruk = /kepala sekolah|waka|kurikulum|kesiswaan|sarpras|humas|tu|tata usaha|ops|operator|keuangan|bendahara/i.test(jabLower);
         ruleMode = isStruk ? 'ganda' : 'sesuai_jadwal';
       } else {
-        ruleMode = 'wajib_harian';
+        var isStrukNoSlot = /kepala sekolah|wakil kepala|wakasek|waka|kurikulum|kesiswaan|sarpras|humas|tata usaha|subag|staf|staff|operator|keuangan|bendahara|satpam|keamanan|penjaga|kebersihan|teknisi|perpustakaan|pustakawan|\\btu\\b|\\bops\\b/i.test(jabLower);
+        var isGuruJabatan = /guru|wali kelas|pengajar|mapel/i.test(jabLower);
+        ruleMode = (!isStrukNoSlot && isGuruJabatan) ? 'sesuai_jadwal' : 'wajib_harian';
       }
     }
 
@@ -1376,16 +1445,14 @@ function buildWaReminder0830Data(ss, customAppUrl) {
   ensureSheets(ss);
 
   var cfg = getSettingsData(ss) || {};
-  var tz = ss.getSpreadsheetTimeZone() || 'Asia/Jakarta';
-  var now = new Date();
-  var todayISO = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-  var dayNames = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-  var hariIni = dayNames[now.getDay()];
+  var nowParts = getJakartaNowParts(ss);
+  var todayISO = nowParts.todayISO;
+  var hariIni = nowParts.hariIni;
   var reminderJam = String(cfg.waReminderJam || '08:30').trim() || '08:30';
   var reminderMins = parseTimeMinutesGs(reminderJam);
   if (reminderMins === null) reminderMins = 510;
 
-  if (hariIni === 'Jumat') {
+  if (hariIni === 'Jumat' || isHolidayDateGs(todayISO, cfg)) {
     return {
       isHoliday: true,
       tanggal: todayISO,
@@ -1395,7 +1462,9 @@ function buildWaReminder0830Data(ss, customAppUrl) {
       segeraAlpaList: [],
       jadwalSiangList: [],
       penggantiList: [],
-      messageText: 'Hari Jumat adalah hari libur sekolah. Tidak ada pengingat presensi.'
+      messageText: hariIni === 'Jumat'
+        ? 'Hari Jumat adalah hari libur sekolah. Tidak ada pengingat presensi.'
+        : 'Tanggal ' + todayISO + ' (' + hariIni + ') terdaftar sebagai hari libur sekolah. Tidak ada pengingat presensi.'
     };
   }
 
@@ -1426,29 +1495,16 @@ function buildWaReminder0830Data(ss, customAppUrl) {
     }
   }
 
-  var masterNameSet = {};
-  for (var mn = 0; mn < masterList.length; mn++) {
-    if (masterList[mn].nama) {
-      masterNameSet[String(masterList[mn].nama).trim().toLowerCase()] = true;
-    }
-  }
-
   var segeraAlpaList = [];
   var jadwalSiangList = [];
   var penggantiList = [];
+  var masterDutyByName = {};
 
   for (var mi = 0; mi < masterList.length; mi++) {
     var m = masterList[mi];
     var nama = String(m.nama || '').trim();
     if (!nama) continue;
     var norm = nama.toLowerCase();
-    if (existMap[norm]) continue;
-
-    var onCuti = cutiList.some(function(c) {
-      return String(c.nama || '').trim().toLowerCase() === norm &&
-        c.tanggalMulai && todayISO >= c.tanggalMulai && todayISO <= (c.tanggalSelesai || c.tanggalMulai);
-    });
-    if (onCuti) continue;
 
     var jabLower = String(m.jabatan || '').toLowerCase();
     var isBk = jabLower.indexOf('bk') > -1 || jabLower.indexOf('bimbingan') > -1 || jabLower.indexOf('konseling') > -1;
@@ -1480,12 +1536,29 @@ function buildWaReminder0830Data(ss, customAppUrl) {
         var isStruk = /kepala sekolah|waka|kurikulum|kesiswaan|sarpras|humas|tu|tata usaha|ops|operator|keuangan|bendahara/i.test(jabLower);
         ruleMode = isStruk ? 'ganda' : 'sesuai_jadwal';
       } else {
-        ruleMode = 'wajib_harian';
+        var isStrukNoSlot = /kepala sekolah|wakil kepala|wakasek|waka|kurikulum|kesiswaan|sarpras|humas|tata usaha|subag|staf|staff|operator|keuangan|bendahara|satpam|keamanan|penjaga|kebersihan|teknisi|perpustakaan|pustakawan|\\btu\\b|\\bops\\b/i.test(jabLower);
+        var isGuruJabatan = /guru|wali kelas|pengajar|mapel/i.test(jabLower);
+        ruleMode = (!isStrukNoSlot && isGuruJabatan) ? 'sesuai_jadwal' : 'wajib_harian';
       }
     }
 
     var hasTeachingToday = todaySlots.length > 0;
-    var wajibHadir = (ruleMode === 'wajib_harian' || ruleMode === 'ganda') ? true : (hasTeachingToday || guruTanpaJadwalWajib);
+    var isDailyDuty = (ruleMode === 'wajib_harian' || ruleMode === 'ganda');
+    masterDutyByName[norm] = {
+      hasTeachingToday: hasTeachingToday,
+      isDailyDuty: isDailyDuty,
+      todaySlots: todaySlots
+    };
+
+    if (existMap[norm]) continue;
+
+    var onCuti = cutiList.some(function(c) {
+      return String(c.nama || '').trim().toLowerCase() === norm &&
+        c.tanggalMulai && todayISO >= c.tanggalMulai && todayISO <= (c.tanggalSelesai || c.tanggalMulai);
+    });
+    if (onCuti) continue;
+
+    var wajibHadir = isDailyDuty ? true : (hasTeachingToday || guruTanpaJadwalWajib);
     if (!wajibHadir) continue;
 
     var firstSlotStart = null;
@@ -1534,21 +1607,49 @@ function buildWaReminder0830Data(ss, customAppUrl) {
     }
   }
 
-  // Sertakan guru pengganti eksternal yang sedang aktif menggantikan guru cuti hari ini
+  // Sertakan guru pengganti aktif HANYA jika guru yang digantikan memang memiliki jadwal/tugas hari ini
   for (var ci = 0; ci < cutiList.length; ci++) {
     var c = cutiList[ci];
     if (!c.tanggalMulai || todayISO < c.tanggalMulai || todayISO > (c.tanggalSelesai || c.tanggalMulai)) continue;
     var rawPengganti = String(c.guruPengganti || '').trim();
     if (!rawPengganti || rawPengganti === '-') continue;
-    var parts = rawPengganti.split(/[,;/]/);
+
+    var cutiNorm = String(c.nama || '').trim().toLowerCase();
+    var cutiDuty = masterDutyByName[cutiNorm];
+    if (cutiDuty && !cutiDuty.hasTeachingToday && !cutiDuty.isDailyDuty) continue;
+
+    var parts = rawPengganti.split(/[;|\\/\\n]+|,(?!\\s*(?:S\\.|M\\.|Drs?\\.?|H\\.|Hj\\.|A\\.Md|Lc|Ph\\.D|Pd|Ag|Kom|Mat|SE|SH|MM|BA|SS|Fil))/i);
     for (var pi = 0; pi < parts.length; pi++) {
-      var subName = String(parts[pi] || '').trim();
-      if (!subName) continue;
+      var seg = String(parts[pi] || '').trim();
+      if (!seg) continue;
+
+      var classMatch = seg.match(/\\b(KELAS\\s+[0-9A-Za-z-]+(?:\\s*(?:&|dan|s\\/d|-)\\s*[0-9A-Za-z-]+)?)\\b/i);
+      var classNote = classMatch ? classMatch[1].trim() : '';
+      var subName = classMatch ? seg.replace(classMatch[0], '').trim() : seg;
+      subName = subName.replace(/^[\\s,.\\-–—•()]+|[\\s,.\\-–—•()]+$/g, '').trim();
+      if (!subName || subName.length < 3) continue;
+      if (/^(?:-|tugas\\s*lks|lks|tugas\\s*mandiri|mandiri|tugas\\s*kelas|tidak\\s*ada|belum\\s*ada|tanpa\\s*pengganti|kosong|none)$/i.test(subName)) continue;
+
+      if (cutiDuty && classNote) {
+        if (!cutiDuty.hasTeachingToday) continue;
+        var noteNumMatch = classNote.toUpperCase().replace(/\\bVIII\\b/g, '8').replace(/\\bVII\\b/g, '7').replace(/\\bIX\\b/g, '9').match(/[789][A-Z]?/g);
+        if (noteNumMatch && noteNumMatch.length > 0) {
+          var hasMatchingClass = cutiDuty.todaySlots.some(function(sl) {
+            var k = String(sl.kelas || '').toUpperCase().replace(/\\bVIII\\b/g, '8').replace(/\\bVII\\b/g, '7').replace(/\\bIX\\b/g, '9').replace(/\\s+/g, '');
+            return noteNumMatch.some(function(tok) { return k.indexOf(tok) > -1; });
+          });
+          if (!hasMatchingClass) continue;
+        }
+      }
+
       var subNorm = subName.toLowerCase();
-      if (existMap[subNorm] || masterNameSet[subNorm]) continue;
+      if (existMap[subNorm]) continue;
+      var subDuty = masterDutyByName[subNorm];
+      if (subDuty && (subDuty.hasTeachingToday || subDuty.isDailyDuty || guruTanpaJadwalWajib)) continue;
+
       penggantiList.push({
         nama: subName,
-        ringkasanJadwal: 'Menggantikan ' + c.nama
+        ringkasanJadwal: 'Menggantikan ' + c.nama + (classNote ? ' (' + classNote + ')' : '')
       });
       existMap[subNorm] = true;
     }
@@ -1737,11 +1838,9 @@ function cekDanKirimPengingatWa0830() {
     return 0;
   }
 
-  var tz = ss.getSpreadsheetTimeZone() || 'Asia/Jakarta';
-  var now = new Date();
-  var todayISO = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-  var dayNames = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-  if (dayNames[now.getDay()] === 'Jumat') return 0;
+  var nowParts = getJakartaNowParts(ss);
+  var todayISO = nowParts.todayISO;
+  if (nowParts.hariIni === 'Jumat' || isHolidayDateGs(todayISO, cfg)) return 0;
 
   var props = PropertiesService.getScriptProperties();
   if (props.getProperty('LAST_WA_REMINDER_DATE') === todayISO) {
@@ -1751,7 +1850,7 @@ function cekDanKirimPengingatWa0830() {
   var reminderJam = String(cfg.waReminderJam || '08:30').trim() || '08:30';
   var targetMins = parseTimeMinutesGs(reminderJam);
   if (targetMins === null) targetMins = 510; // 08:30
-  var nowMins = now.getHours() * 60 + now.getMinutes();
+  var nowMins = nowParts.nowMins;
 
   // Jalankan tepat di jendela waktu mulai pukul 08:30 (sampai +75 menit jika trigger sedikit bergeser)
   if (nowMins < targetMins || nowMins > targetMins + 75) {
@@ -2475,9 +2574,7 @@ function getLogData(ss) {
 function formatTime(val) {
   if (!val) return '-';
   if (val instanceof Date) {
-    var hh = String(val.getHours()).padStart(2, '0');
-    var min = String(val.getMinutes()).padStart(2, '0');
-    return hh + ':' + min;
+    return Utilities.formatDate(val, getSchoolTimeZone(SpreadsheetApp.getActiveSpreadsheet()), 'HH:mm');
   }
   var str = String(val).trim();
   if (!str || str === '-') return '-';
@@ -2495,10 +2592,7 @@ function formatTime(val) {
 function formatDate(val) {
   if (!val) return '';
   if (val instanceof Date) {
-    var yyyy = val.getFullYear();
-    var mm = String(val.getMonth() + 1).padStart(2, '0');
-    var dd = String(val.getDate()).padStart(2, '0');
-    return yyyy + '-' + mm + '-' + dd;
+    return Utilities.formatDate(val, getSchoolTimeZone(SpreadsheetApp.getActiveSpreadsheet()), 'yyyy-MM-dd');
   }
   var str = String(val).trim();
   if (str.indexOf('T') > -1) {
@@ -2555,6 +2649,7 @@ const STORAGE_KEY_AUTO_ALPA_GRACE = 'smp_nurul_abror_auto_alpa_grace_v1';
 const STORAGE_KEY_AUTO_ALPA_MODE = 'smp_nurul_abror_auto_alpa_mode_v1';
 const STORAGE_KEY_AUTO_ALPA_BATAS_JAM = 'smp_nurul_abror_auto_alpa_batas_jam_v1';
 const STORAGE_KEY_AUTO_ALPA_MULAI = 'smp_nurul_abror_auto_alpa_mulai_v1';
+const STORAGE_KEY_HARI_LIBUR = 'smp_nurul_abror_hari_libur_v1';
 const STORAGE_KEY_WA_GROUP_URL = 'smp_nurul_abror_wa_group_url_v1';
 const STORAGE_KEY_WA_REMINDER_ENABLED = 'smp_nurul_abror_wa_reminder_enabled_v1';
 const STORAGE_KEY_WA_REMINDER_JAM = 'smp_nurul_abror_wa_reminder_jam_v1';
@@ -2780,6 +2875,9 @@ export function getStoredSettings(): AppSettings {
     autoAlpaMulaiTanggal = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, '0')}-${String(nowD.getDate()).padStart(2, '0')}`;
     localStorage.setItem(STORAGE_KEY_AUTO_ALPA_MULAI, autoAlpaMulaiTanggal);
   }
+  const hariLibur = typeof window !== 'undefined'
+    ? normalizeHolidayDates(localStorage.getItem(STORAGE_KEY_HARI_LIBUR))
+    : [];
   const whatsappGroupUrl =
     (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_WA_GROUP_URL) : null) ||
     DEFAULT_WHATSAPP_GROUP_URL;
@@ -2823,6 +2921,7 @@ export function getStoredSettings(): AppSettings {
     autoAlpaCutoffMode,
     autoAlpaBatasAkhirJam,
     autoAlpaMulaiTanggal,
+    hariLibur,
     whatsappGroupUrl,
     waReminderEnabled,
     waReminderJam,
@@ -2862,6 +2961,7 @@ export function saveStoredSettings(settings: Partial<AppSettings>) {
   if (settings.autoAlpaCutoffMode !== undefined) localStorage.setItem(STORAGE_KEY_AUTO_ALPA_MODE, settings.autoAlpaCutoffMode);
   if (settings.autoAlpaBatasAkhirJam !== undefined) localStorage.setItem(STORAGE_KEY_AUTO_ALPA_BATAS_JAM, settings.autoAlpaBatasAkhirJam.trim());
   if (settings.autoAlpaMulaiTanggal !== undefined) localStorage.setItem(STORAGE_KEY_AUTO_ALPA_MULAI, settings.autoAlpaMulaiTanggal.trim());
+  if (settings.hariLibur !== undefined) localStorage.setItem(STORAGE_KEY_HARI_LIBUR, JSON.stringify(normalizeHolidayDates(settings.hariLibur)));
   if (settings.whatsappGroupUrl !== undefined) localStorage.setItem(STORAGE_KEY_WA_GROUP_URL, settings.whatsappGroupUrl.trim());
   if (settings.waReminderEnabled !== undefined) localStorage.setItem(STORAGE_KEY_WA_REMINDER_ENABLED, String(settings.waReminderEnabled));
   if (settings.waReminderJam !== undefined) localStorage.setItem(STORAGE_KEY_WA_REMINDER_JAM, settings.waReminderJam.trim());
@@ -3047,6 +3147,9 @@ function parseRemoteSettings(raw: Record<string, any>): Partial<AppSettings> {
   }
   if (raw.autoAlpaMulaiTanggal) {
     result.autoAlpaMulaiTanggal = String(raw.autoAlpaMulaiTanggal).trim();
+  }
+  if (raw.hariLibur !== undefined) {
+    result.hariLibur = normalizeHolidayDates(raw.hariLibur);
   }
   if (raw.whatsappGroupUrl) {
     result.whatsappGroupUrl = String(raw.whatsappGroupUrl).trim();
