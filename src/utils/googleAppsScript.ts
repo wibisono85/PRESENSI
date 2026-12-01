@@ -1,5 +1,6 @@
-import { AppSettings, AttendanceRuleMode, DataCutiRecord, DataSpRecord, JadwalSlot, LogPresensi, MasterGuruStaf, SpJenisDokumen, SpPenerbit, SpStatusTindakLanjut, SpTahap, StatusPresensi, TestApiResponse } from '../types';
+import { AppSettings, AttendanceRuleMode, DataCutiRecord, DataSpRecord, JadwalSlot, KegiatanConfig, KegiatanLogRecord, KegiatanPanitiaItem, KegiatanPengawasSlot, LogPresensi, MasterGuruStaf, SpJenisDokumen, SpPenerbit, SpStatusTindakLanjut, SpTahap, StatusPresensi, TestApiResponse } from '../types';
 import { DEFAULT_MASTER_GURU_STAF } from '../data/defaultMaster';
+import { DEFAULT_ASAS_CONFIG, OFFICIAL_ASAS_PANITIA, OFFICIAL_ASAS_PENGAWAS } from '../data/officialAsasData';
 import { parseAndFormat24hTime } from './timeUtils';
 import { normalizeHolidayDates } from './dateUtils';
 import { DEFAULT_SCHOOL_COORDS, normalizeCoordinate } from './qrAndGeoUtils';
@@ -38,6 +39,13 @@ function doGet(e) {
     return createJsonResponse({ status: 'success', cuti: getCutiData(ss) });
   } else if (action === 'sp') {
     return createJsonResponse({ status: 'success', sp: getSpData(ss) });
+  } else if (action === 'kegiatan') {
+    return createJsonResponse({
+      status: 'success',
+      kegiatanPanitia: getKegiatanPanitiaData(ss),
+      kegiatanJadwal: getKegiatanJadwalData(ss),
+      kegiatanLogs: getKegiatanLogsData(ss)
+    });
   } else if (action === 'getJadwal') {
     var jResult = getJadwalData(ss);
     return createJsonResponse({
@@ -62,6 +70,9 @@ function doGet(e) {
       logs: getLogData(ss),
       cuti: getCutiData(ss),
       sp: getSpData(ss),
+      kegiatanPanitia: getKegiatanPanitiaData(ss),
+      kegiatanJadwal: getKegiatanJadwalData(ss),
+      kegiatanLogs: getKegiatanLogsData(ss),
       settings: getSettingsData(ss),
       waGatewayStatus: getWaGatewayStatus(ss),
       jadwal: jAll.rows,
@@ -1086,6 +1097,200 @@ function doPost(e) {
       } finally {
         delSpLock.releaseLock();
       }
+    } else if (action === 'saveKegiatanPanitia') {
+      var panLock = LockService.getScriptLock();
+      try { panLock.waitLock(30000); } catch (lockErr) {
+        return createJsonResponse({ status: 'error', message: 'Server sedang sibuk. Coba beberapa saat lagi.' });
+      }
+      try {
+        var panItems = Array.isArray(payload.records) ? payload.records : (Array.isArray(payload.data) ? payload.data : []);
+        var panSheet = ensureKegiatanPanitiaSheet(ss);
+        panSheet.clearContents();
+        panSheet.appendRow(['ID', 'Jabatan_Panitia', 'Nama', 'Uraian_Tugas', 'Jam_Hadir_Khusus', 'Aktif']);
+        if (panItems.length > 0) {
+          var panRows = panItems.map(function(p, idx) {
+            return [
+              String(p.id || ('PAN-' + (idx + 1))),
+              String(p.jabatanPanitia || 'Anggota').trim(),
+              String(p.nama || '').trim(),
+              String(p.uraianTugas || '-').trim(),
+              p.jamHadirKhusus ? ("'" + String(p.jamHadirKhusus).trim()) : '',
+              p.aktif === false ? 'false' : 'true'
+            ];
+          });
+          panSheet.getRange(2, 1, panRows.length, 6).setValues(panRows);
+        }
+        return createJsonResponse({ status: 'success', message: 'Susunan Panitia Kegiatan berhasil disimpan ke sheet Kegiatan_Panitia (' + panItems.length + ' orang).' });
+      } finally {
+        panLock.releaseLock();
+      }
+    } else if (action === 'saveKegiatanJadwal') {
+      var kjLock = LockService.getScriptLock();
+      try { kjLock.waitLock(30000); } catch (lockErr) {
+        return createJsonResponse({ status: 'error', message: 'Server sedang sibuk. Coba beberapa saat lagi.' });
+      }
+      try {
+        var kjItems = Array.isArray(payload.records) ? payload.records : (Array.isArray(payload.data) ? payload.data : []);
+        var kjSheet = ensureKegiatanJadwalSheet(ss);
+        kjSheet.clearContents();
+        kjSheet.appendRow(['ID', 'Tanggal', 'Hari', 'Jam_Ke', 'Ruang', 'Mata_Pelajaran', 'Nama_Pengawas', 'Waktu_Mulai', 'Waktu_Selesai', 'Jam_Hadir_Khusus']);
+        if (kjItems.length > 0) {
+          var kjRows = kjItems.map(function(s, idx) {
+            return [
+              String(s.id || ('KEG-J-' + (idx + 1))),
+              "'" + String(s.tanggal || '').trim(),
+              String(s.hari || '').trim(),
+              Number(s.jamKe) || 1,
+              String(s.ruang || '-').trim(),
+              String(s.mataPelajaran || '-').trim(),
+              String(s.namaPengawas || '').trim(),
+              "'" + String(s.waktuMulai || '07:30').trim(),
+              "'" + String(s.waktuSelesai || '09:00').trim(),
+              s.jamHadirKhusus ? ("'" + String(s.jamHadirKhusus).trim()) : ''
+            ];
+          });
+          kjSheet.getRange(2, 1, kjRows.length, 10).setValues(kjRows);
+        }
+        return createJsonResponse({ status: 'success', message: 'Jadwal Pengawas Kegiatan berhasil disimpan ke sheet Kegiatan_Jadwal (' + kjItems.length + ' baris).' });
+      } finally {
+        kjLock.releaseLock();
+      }
+    } else if (action === 'saveKegiatanLog') {
+      var klData = payload.data || payload;
+      if (!klData || !klData.nama || !klData.tanggal) {
+        return createJsonResponse({ status: 'error', message: 'Nama dan Tanggal presensi kegiatan wajib diisi.' });
+      }
+      var klLock = LockService.getScriptLock();
+      try { klLock.waitLock(30000); } catch (lockErr) {
+        return createJsonResponse({ status: 'error', message: 'Server sedang sibuk. Coba beberapa saat lagi.' });
+      }
+      try {
+        var klSheet = ensureKegiatanLogSheet(ss);
+        var klId = String(klData.id || ('KEG-LOG-' + Date.now()));
+        var klRow = [
+          klId,
+          String(klData.timestamp || Utilities.formatDate(new Date(), getSchoolTimeZone(ss), 'yyyy-MM-dd HH:mm:ss')),
+          String(klData.kegiatanId || 'ASAS').trim(),
+          String(klData.namaKegiatan || 'Kegiatan Sekolah').trim(),
+          "'" + String(klData.tanggal).trim(),
+          String(klData.hari || '').trim(),
+          String(klData.nama).trim(),
+          String(klData.peranKegiatan || 'Pengawas').trim(),
+          String(klData.detailTugas || '-').trim(),
+          klData.jamDatang && klData.jamDatang !== '-' ? ("'" + String(klData.jamDatang).trim()) : '-',
+          klData.batasHadir ? ("'" + String(klData.batasHadir).trim()) : '',
+          String(klData.status || 'Tepat Waktu').trim(),
+          String(klData.keterangan || '').trim(),
+          String(klData.metodePresensi || 'Manual').trim(),
+          String(klData.koordinatLokasi || '').trim(),
+          String(klData.penggantiUntuk || '').trim()
+        ];
+        var klExisting = klSheet.getDataRange().getValues();
+        var klKey = normalizeKegiatanKeyGs(klData.nama) + '_' + String(klData.tanggal).trim();
+        var klTargetRow = -1;
+        for (var ki = 1; ki < klExisting.length; ki++) {
+          var exKey = normalizeKegiatanKeyGs(klExisting[ki][6]) + '_' + formatDate(klExisting[ki][4]);
+          if (String(klExisting[ki][0] || '').trim() === klId || exKey === klKey) {
+            klTargetRow = ki + 1;
+            break;
+          }
+        }
+        if (klTargetRow > 0) {
+          klSheet.getRange(klTargetRow, 1, 1, 16).setValues([klRow]);
+        } else {
+          klSheet.appendRow(klRow);
+        }
+        return createJsonResponse({ status: 'success', message: 'Presensi kegiatan tersimpan ke sheet Log_Presensi_Kegiatan.', id: klId });
+      } finally {
+        klLock.releaseLock();
+      }
+    } else if (action === 'batchSaveKegiatanLogs') {
+      var klList = Array.isArray(payload.logs) ? payload.logs : (Array.isArray(payload.data) ? payload.data : []);
+      var klAutoOnly = payload.autoAlpaOnly === true;
+      if (klList.length === 0) {
+        return createJsonResponse({ status: 'success', inserted: 0, updated: 0, message: 'Tidak ada data presensi kegiatan.' });
+      }
+      var klBatchLock = LockService.getScriptLock();
+      try { klBatchLock.waitLock(30000); } catch (lockErr) {
+        return createJsonResponse({ status: 'error', message: 'Server sedang sibuk. Coba beberapa saat lagi.' });
+      }
+      try {
+        var klBSheet = ensureKegiatanLogSheet(ss);
+        var klBRows = klBSheet.getDataRange().getValues();
+        var klMap = {};
+        for (var kbi = 1; kbi < klBRows.length; kbi++) {
+          var kKey = normalizeKegiatanKeyGs(klBRows[kbi][6]) + '_' + formatDate(klBRows[kbi][4]);
+          if (kKey !== '_') klMap[kKey] = kbi + 1;
+        }
+        var klIns = 0;
+        var klUpd = 0;
+        var klAppend = [];
+        for (var kbj = 0; kbj < klList.length; kbj++) {
+          var it = klList[kbj];
+          if (!it || !it.nama || !it.tanggal) continue;
+          var itKey = normalizeKegiatanKeyGs(it.nama) + '_' + String(it.tanggal).trim();
+          var itRow = [
+            String(it.id || ('KEG-LOG-' + Date.now() + '-' + kbj)),
+            String(it.timestamp || Utilities.formatDate(new Date(), getSchoolTimeZone(ss), 'yyyy-MM-dd HH:mm:ss')),
+            String(it.kegiatanId || 'ASAS').trim(),
+            String(it.namaKegiatan || 'Kegiatan Sekolah').trim(),
+            "'" + String(it.tanggal).trim(),
+            String(it.hari || '').trim(),
+            String(it.nama).trim(),
+            String(it.peranKegiatan || 'Pengawas').trim(),
+            String(it.detailTugas || '-').trim(),
+            it.jamDatang && it.jamDatang !== '-' ? ("'" + String(it.jamDatang).trim()) : '-',
+            it.batasHadir ? ("'" + String(it.batasHadir).trim()) : '',
+            String(it.status || 'Tepat Waktu').trim(),
+            String(it.keterangan || '').trim(),
+            String(it.metodePresensi || 'Manual').trim(),
+            String(it.koordinatLokasi || '').trim(),
+            String(it.penggantiUntuk || '').trim()
+          ];
+          if (klMap[itKey]) {
+            if (!klAutoOnly) {
+              klBSheet.getRange(klMap[itKey], 1, 1, 16).setValues([itRow]);
+              klUpd++;
+            }
+          } else {
+            klAppend.push(itRow);
+            klMap[itKey] = 999999;
+            klIns++;
+          }
+        }
+        if (klAppend.length > 0) {
+          var klStart = Math.max(klBSheet.getLastRow(), 1) + 1;
+          klBSheet.getRange(klStart, 1, klAppend.length, 16).setValues(klAppend);
+        }
+        return createJsonResponse({
+          status: 'success',
+          inserted: klIns,
+          updated: klUpd,
+          message: 'Presensi kegiatan tersimpan: ' + klIns + ' baru, ' + klUpd + ' diperbarui.'
+        });
+      } finally {
+        klBatchLock.releaseLock();
+      }
+    } else if (action === 'deleteKegiatanLog') {
+      var delKlId = String(payload.id || '').trim();
+      var klDelLock = LockService.getScriptLock();
+      try { klDelLock.waitLock(30000); } catch (lockErr) {
+        return createJsonResponse({ status: 'error', message: 'Server sedang sibuk. Coba beberapa saat lagi.' });
+      }
+      try {
+        var klDelSheet = ensureKegiatanLogSheet(ss);
+        var dRows = klDelSheet.getDataRange().getValues();
+        var dCount = 0;
+        for (var dr = dRows.length - 1; dr >= 1; dr--) {
+          if (String(dRows[dr][0] || '').trim() === delKlId) {
+            klDelSheet.deleteRow(dr + 1);
+            dCount++;
+          }
+        }
+        return createJsonResponse({ status: 'success', deleted: dCount, message: 'Log kegiatan dihapus (' + dCount + ' baris).' });
+      } finally {
+        klDelLock.releaseLock();
+      }
     } else if (action === 'sendWaReminder') {
       var remRes = kirimPengingatWaBelumAbsenSekarang(
         payload.forceSend === true,
@@ -1262,8 +1467,67 @@ function prosesAutoAlpaHarian() {
 
   var nowMins = nowParts.nowMins;
   var masterList = getMasterData(ss);
-  var logs = getLogData(ss);
   var cutiList = getCutiData(ss).filter(function(c) { return !c.statusPengajuan || c.statusPengajuan === 'Aktif'; });
+
+  // Evaluasi Mode Kegiatan / Ujian Khusus (mis. ASAS) jika aktif pada todayISO
+  var kCfg = parseKegiatanConfigGs(cfg);
+  var isKegiatanToday = isKegiatanActiveOnDateGs(todayISO, kCfg, cfg);
+  var kegiatanAlpaAdded = 0;
+  if (isKegiatanToday) {
+    var kGrace = parseInt(String(kCfg.graceMenitAutoAlpa || graceMenit || 90), 10) || 90;
+    var kDuties = getDailyKegiatanDutiesGs(ss, todayISO, kCfg, masterList);
+    var kLogs = getKegiatanLogsData(ss);
+    var kExistMap = {};
+    for (var kli = 0; kli < kLogs.length; kli++) {
+      if (kLogs[kli].tanggal === todayISO && kLogs[kli].nama) {
+        kExistMap[normalizeKegiatanKeyGs(kLogs[kli].nama)] = true;
+      }
+    }
+    var kAppend = [];
+    for (var kdi = 0; kdi < kDuties.length; kdi++) {
+      var kd = kDuties[kdi];
+      if (kExistMap[kd.personKey]) continue;
+      var kOnCuti = cutiList.some(function(c) {
+        return normalizeKegiatanKeyGs(c.nama) === kd.personKey &&
+          c.tanggalMulai && todayISO >= c.tanggalMulai && todayISO <= (c.tanggalSelesai || c.tanggalMulai);
+      });
+      if (kOnCuti) continue;
+      var kBatasMins = parseTimeMinutesGs(kd.batasHadir) || 440;
+      var kDeadMins = kBatasMins + kGrace;
+      if (nowMins <= kDeadMins) continue;
+      var kDeadStr = formatMinutesGs(kDeadMins);
+      var kSlug = kd.personKey.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28);
+      kAppend.push([
+        'KEG-ALPA-' + todayISO + '-' + kSlug,
+        todayISO + ' ' + kDeadStr + ':00',
+        String(kCfg.id || 'ASAS'),
+        String(kCfg.namaKegiatan || 'Kegiatan Sekolah'),
+        "'" + todayISO,
+        hariIni,
+        kd.nama,
+        kd.peranKegiatan,
+        kd.detailTugas,
+        '-',
+        "'" + kd.batasHadir,
+        'Alpa',
+        '[Otomatis Kegiatan] Tidak mengisi presensi ' + (kCfg.namaKegiatan || 'Kegiatan') + ' hingga ' + kDeadStr + ' WIB (+' + kGrace + ' mnt dari batas ' + kd.batasHadir + ' WIB).',
+        'Manual',
+        '',
+        ''
+      ]);
+    }
+    if (kAppend.length > 0) {
+      var klSheetAuto = ensureKegiatanLogSheet(ss);
+      var klLast = Math.max(klSheetAuto.getLastRow(), 1);
+      klSheetAuto.getRange(klLast + 1, 1, kAppend.length, 16).setValues(kAppend);
+      kegiatanAlpaAdded = kAppend.length;
+    }
+    if (String(kCfg.modeRegulerSelamaKegiatan || 'ganti_jadwal_kegiatan') === 'ganti_jadwal_kegiatan') {
+      return kegiatanAlpaAdded;
+    }
+  }
+
+  var logs = getLogData(ss);
   var jRes = getJadwalData(ss);
   var jadwalRows = jRes.rows || [];
   var activeTahun = jRes.jadwalAktif ? jRes.jadwalAktif.tahunAjaran : '';
@@ -1327,6 +1591,9 @@ function prosesAutoAlpaHarian() {
     }
 
     var hasTeachingToday = todaySlots.length > 0;
+    if (isKegiatanToday && String(kCfg.modeRegulerSelamaKegiatan || '') === 'paralel_staf_tetap' && ruleMode !== 'wajib_harian') {
+      continue;
+    }
     var wajibHadir = (ruleMode === 'wajib_harian' || ruleMode === 'ganda') ? true : (hasTeachingToday || guruTanpaJadwalWajib);
     if (!wajibHadir) continue;
 
@@ -1481,8 +1748,83 @@ function buildWaReminder0830Data(ss, customAppUrl) {
   }
 
   var masterList = getMasterData(ss);
-  var logs = getLogData(ss);
   var cutiList = getCutiData(ss).filter(function(c) { return !c.statusPengajuan || c.statusPengajuan === 'Aktif'; });
+
+  var kCfgRem = parseKegiatanConfigGs(cfg);
+  if (isKegiatanActiveOnDateGs(todayISO, kCfgRem, cfg)) {
+    var kRemDuties = getDailyKegiatanDutiesGs(ss, todayISO, kCfgRem, masterList);
+    var kRemLogs = getKegiatanLogsData(ss);
+    var kRemExist = {};
+    for (var kr = 0; kr < kRemLogs.length; kr++) {
+      if (kRemLogs[kr].tanggal === todayISO && kRemLogs[kr].nama) {
+        kRemExist[normalizeKegiatanKeyGs(kRemLogs[kr].nama)] = true;
+      }
+    }
+    var kPanBelum = [];
+    var kPengBelum = [];
+    for (var kd2 = 0; kd2 < kRemDuties.length; kd2++) {
+      var itemD = kRemDuties[kd2];
+      if (kRemExist[itemD.personKey]) continue;
+      var kOnCuti2 = cutiList.some(function(c) {
+        return normalizeKegiatanKeyGs(c.nama) === itemD.personKey &&
+          c.tanggalMulai && todayISO >= c.tanggalMulai && todayISO <= (c.tanggalSelesai || c.tanggalMulai);
+      });
+      if (kOnCuti2) continue;
+      if (itemD.peranKegiatan === 'Panitia' || itemD.peranKegiatan === 'Panitia & Pengawas') {
+        kPanBelum.push(itemD);
+      } else {
+        kPengBelum.push(itemD);
+      }
+    }
+    var kTotalBelum = kPanBelum.length + kPengBelum.length;
+    var kProps = PropertiesService.getScriptProperties();
+    var kAppUrl = String(customAppUrl || kProps.getProperty('APP_PUBLIC_URL') || cfg.waAppPublicUrl || '').trim();
+    var kLines = [
+      "Assalamu'alaikum Wr. Wb.",
+      '*PENGINGAT PRESENSI ' + String(kCfgRem.namaKegiatan || 'KEGIATAN').toUpperCase() + '*',
+      'SMP Nurul Abror Al-Robbaniyin',
+      'Hari/Tgl: ' + hariIni + ', ' + todayISO,
+      ''
+    ];
+    if (kTotalBelum === 0) {
+      kLines.push('Alhamdulillah, seluruh Panitia & Pengawas yang bertugas hari ini sudah tercatat presensi.');
+      kLines.push("Terima kasih. Wassalamu'alaikum Wr. Wb.");
+    } else {
+      if (kPanBelum.length > 0) {
+        kLines.push('📋 *Panitia Belum Presensi (Batas ' + (kCfgRem.jamHadirPanitia || '07:00') + ' WIB):*');
+        for (var kp = 0; kp < kPanBelum.length; kp++) {
+          kLines.push((kp + 1) + '. *' + kPanBelum[kp].nama + '* (' + kPanBelum[kp].detailTugas + ' | Batas ' + kPanBelum[kp].batasHadir + ' WIB)');
+        }
+        kLines.push('');
+      }
+      if (kPengBelum.length > 0) {
+        kLines.push('🏫 *Pengawas Ruang Belum Presensi (Batas ' + (kCfgRem.jamHadirPengawas || '07:20') + ' WIB):*');
+        for (var kpg = 0; kpg < kPengBelum.length; kpg++) {
+          kLines.push((kpg + 1) + '. *' + kPengBelum[kpg].nama + '* (' + kPengBelum[kpg].detailTugas + ' | Batas ' + kPengBelum[kpg].batasHadir + ' WIB)');
+        }
+        kLines.push('');
+      }
+      kLines.push('Mohon segera melakukan scan presensi di sekolah atau ajukan Izin/Sakit/Tugas dari Presensi Mandiri jika berhalangan.');
+      if (kAppUrl) kLines.push('🔗 Link Presensi: ' + kAppUrl);
+      kLines.push('');
+      kLines.push("Terima kasih. Wassalamu'alaikum Wr. Wb.");
+    }
+    return {
+      isHoliday: false,
+      tanggal: todayISO,
+      hari: hariIni,
+      reminderJam: reminderJam,
+      totalBelumAbsen: kTotalBelum,
+      segeraAlpaList: kPanBelum.concat(kPengBelum).map(function(x) {
+        return { nama: x.nama, peran: x.peranKegiatan, ringkasanJadwal: x.detailTugas, jamMasukSeharusnya: x.batasHadir };
+      }),
+      jadwalSiangList: [],
+      penggantiList: [],
+      messageText: kLines.join('\\n')
+    };
+  }
+
+  var logs = getLogData(ss);
   var jRes = getJadwalData(ss);
   var jadwalRows = jRes.rows || [];
   var activeTahun = jRes.jadwalAktif ? jRes.jadwalAktif.tahunAjaran : '';
@@ -1934,6 +2276,238 @@ function ensureSheets(ss) {
 
   ensureCutiSheet(ss);
   ensureSpSheet(ss);
+  ensureKegiatanPanitiaSheet(ss);
+  ensureKegiatanJadwalSheet(ss);
+  ensureKegiatanLogSheet(ss);
+}
+
+function ensureKegiatanPanitiaSheet(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  var sh = findSheetFlexible(ss, ['Kegiatan_Panitia', 'Kegiatan Panitia'], ['kegiatan_panitia']);
+  if (!sh) {
+    sh = ss.insertSheet('Kegiatan_Panitia');
+    sh.appendRow(['ID', 'Jabatan_Panitia', 'Nama', 'Uraian_Tugas', 'Jam_Hadir_Khusus', 'Aktif']);
+  }
+  return sh;
+}
+
+function ensureKegiatanJadwalSheet(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  var sh = findSheetFlexible(ss, ['Kegiatan_Jadwal', 'Kegiatan Jadwal'], ['kegiatan_jadwal']);
+  if (!sh) {
+    sh = ss.insertSheet('Kegiatan_Jadwal');
+    sh.appendRow(['ID', 'Tanggal', 'Hari', 'Jam_Ke', 'Ruang', 'Mata_Pelajaran', 'Nama_Pengawas', 'Waktu_Mulai', 'Waktu_Selesai', 'Jam_Hadir_Khusus']);
+  }
+  return sh;
+}
+
+function ensureKegiatanLogSheet(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  var sh = findSheetFlexible(ss, ['Log_Presensi_Kegiatan', 'Log Presensi Kegiatan'], ['log_presensi_kegiatan', 'presensi_kegiatan']);
+  if (!sh) {
+    sh = ss.insertSheet('Log_Presensi_Kegiatan');
+    sh.appendRow([
+      'ID', 'Timestamp', 'ID_Kegiatan', 'Nama_Kegiatan', 'Tanggal', 'Hari', 'Nama',
+      'Peran_Kegiatan', 'Detail_Tugas', 'Jam_Datang', 'Batas_Hadir', 'Status',
+      'Keterangan', 'Metode_Presensi', 'Koordinat_Lokasi', 'Pengganti_Untuk'
+    ]);
+  }
+  return sh;
+}
+
+function normalizeKegiatanKeyGs(name) {
+  var s = String(name || '').toLowerCase()
+    .replace(/,\\s*(?:s\\.[a-z.]+|m\\.[a-z.]+|a\\.md(?:\\.[a-z]+)?|drs?\\.?|ph\\.?d|lc\\.?|se|sh|ss|ba|mm|md\\.?)\\b.*/gi, '')
+    .replace(/\\bkepala\\s+sekolah\\b/g, ' ')
+    .replace(/\\b(?:al|ust|ustadz|ustadzah|ibu|bapak|bpk|h|hj|drs|dra)\\b/g, ' ')
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/syaiful/g, 'saiful')
+    .replace(/qurroul/g, 'qurrotul')
+    .replace(/hos\\s+saimah/g, 'hossaimah')
+    .replace(/ariyantini/g, 'ariantini')
+    .replace(/qomariyah/g, 'qomariah')
+    .replace(/zakki/g, 'zaki')
+    .replace(/habibuddin/g, 'habibudin')
+    .replace(/mukarrom/g, 'mukarom')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  return s;
+}
+
+function parseKegiatanConfigGs(cfg) {
+  if (!cfg || !cfg.kegiatanConfig) return null;
+  if (typeof cfg.kegiatanConfig === 'object') return cfg.kegiatanConfig;
+  try {
+    return JSON.parse(String(cfg.kegiatanConfig));
+  } catch (e) {
+    return null;
+  }
+}
+
+function isKegiatanActiveOnDateGs(isoDate, kCfg, cfg) {
+  if (!kCfg || !kCfg.aktif || !isoDate) return false;
+  if (isHolidayDateGs(isoDate, cfg)) return false;
+  var m = String(kCfg.tanggalMulai || '').trim();
+  var s = String(kCfg.tanggalSelesai || '').trim();
+  if (!m || !s) return false;
+  return isoDate >= m && isoDate <= s;
+}
+
+function getKegiatanPanitiaData(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return [];
+  var sh = findSheetFlexible(ss, ['Kegiatan_Panitia', 'Kegiatan Panitia'], ['kegiatan_panitia']);
+  if (!sh || sh.getLastRow() <= 1) return [];
+  var rows = sh.getDataRange().getDisplayValues();
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    var nama = String(rows[i][2] || '').trim();
+    if (!nama) continue;
+    out.push({
+      id: String(rows[i][0] || ('PAN-' + i)).trim(),
+      jabatanPanitia: String(rows[i][1] || 'Anggota').trim(),
+      nama: nama,
+      uraianTugas: String(rows[i][3] || '-').trim(),
+      jamHadirKhusus: String(rows[i][4] || '').replace(/^'/, '').trim(),
+      aktif: String(rows[i][5] || 'true').toLowerCase() !== 'false'
+    });
+  }
+  return out;
+}
+
+function getKegiatanJadwalData(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return [];
+  var sh = findSheetFlexible(ss, ['Kegiatan_Jadwal', 'Kegiatan Jadwal'], ['kegiatan_jadwal']);
+  if (!sh || sh.getLastRow() <= 1) return [];
+  var rows = sh.getDataRange().getDisplayValues();
+  var rawRows = sh.getDataRange().getValues();
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    var namaP = String(rows[i][6] || '').trim();
+    if (!namaP) continue;
+    var tgl = formatDate(rawRows[i][1] || rows[i][1]);
+    out.push({
+      id: String(rows[i][0] || ('KEG-J-' + i)).trim(),
+      tanggal: tgl,
+      hari: String(rows[i][2] || getHariFromIsoGs(tgl)).trim(),
+      jamKe: parseInt(String(rows[i][3] || '1'), 10) || 1,
+      ruang: String(rows[i][4] || '-').trim(),
+      mataPelajaran: String(rows[i][5] || '-').trim(),
+      namaPengawas: namaP,
+      waktuMulai: formatTime(rawRows[i][7] || rows[i][7]),
+      waktuSelesai: formatTime(rawRows[i][8] || rows[i][8]),
+      jamHadirKhusus: String(rows[i][9] || '').replace(/^'/, '').trim()
+    });
+  }
+  return out;
+}
+
+function getKegiatanLogsData(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return [];
+  var sh = findSheetFlexible(ss, ['Log_Presensi_Kegiatan', 'Log Presensi Kegiatan'], ['log_presensi_kegiatan', 'presensi_kegiatan']);
+  if (!sh || sh.getLastRow() <= 1) return [];
+  var rows = sh.getDataRange().getDisplayValues();
+  var rawRows = sh.getDataRange().getValues();
+  var out = [];
+  for (var i = 1; i < rows.length; i++) {
+    var nama = String(rows[i][6] || '').trim();
+    if (!nama) continue;
+    out.push({
+      id: String(rows[i][0] || ('KEG-LOG-' + i)).trim(),
+      timestamp: String(rows[i][1] || '').trim(),
+      kegiatanId: String(rows[i][2] || 'ASAS').trim(),
+      namaKegiatan: String(rows[i][3] || 'Kegiatan Sekolah').trim(),
+      tanggal: formatDate(rawRows[i][4] || rows[i][4]),
+      hari: String(rows[i][5] || '').trim(),
+      nama: nama,
+      peranKegiatan: String(rows[i][7] || 'Pengawas').trim(),
+      detailTugas: String(rows[i][8] || '-').trim(),
+      jamDatang: formatTime(rawRows[i][9] || rows[i][9]),
+      batasHadir: formatTime(rawRows[i][10] || rows[i][10]),
+      status: String(rows[i][11] || 'Tepat Waktu').trim(),
+      keterangan: String(rows[i][12] || '').trim(),
+      metodePresensi: String(rows[i][13] || 'Manual').trim(),
+      koordinatLokasi: String(rows[i][14] || '').trim(),
+      penggantiUntuk: String(rows[i][15] || '').trim()
+    });
+  }
+  return out;
+}
+
+function getDailyKegiatanDutiesGs(ss, isoDate, kCfg, masterList) {
+  var panList = getKegiatanPanitiaData(ss);
+  var jadList = getKegiatanJadwalData(ss);
+  var defPanJam = String(kCfg.jamHadirPanitia || '07:00').trim() || '07:00';
+  var defPengJam = String(kCfg.jamHadirPengawas || '07:20').trim() || '07:20';
+  var masterMap = {};
+  for (var m = 0; m < (masterList || []).length; m++) {
+    if (masterList[m].nama) {
+      masterMap[normalizeKegiatanKeyGs(masterList[m].nama)] = masterList[m].nama;
+    }
+  }
+  var dutyMap = {};
+  var keys = [];
+  function ensureEntry(rawName) {
+    var k = normalizeKegiatanKeyGs(rawName);
+    var canonical = masterMap[k] || String(rawName || '').trim();
+    if (!dutyMap[k]) {
+      dutyMap[k] = { personKey: k, nama: canonical, pan: null, slots: [] };
+      keys.push(k);
+    }
+    return dutyMap[k];
+  }
+  for (var pi = 0; pi < panList.length; pi++) {
+    if (!panList[pi].aktif) continue;
+    var ep = ensureEntry(panList[pi].nama);
+    ep.pan = panList[pi];
+  }
+  for (var ji = 0; ji < jadList.length; ji++) {
+    if (jadList[ji].tanggal !== isoDate) continue;
+    var ej = ensureEntry(jadList[ji].namaPengawas);
+    ej.slots.push(jadList[ji]);
+  }
+  var result = [];
+  for (var ki = 0; ki < keys.length; ki++) {
+    var d = dutyMap[keys[ki]];
+    var hasPan = Boolean(d.pan);
+    var hasPeng = d.slots.length > 0;
+    if (!hasPan && !hasPeng) continue;
+    var peran = (hasPan && hasPeng) ? 'Panitia & Pengawas' : (hasPan ? 'Panitia' : 'Pengawas');
+    var details = [];
+    if (hasPan) details.push('Panitia: ' + d.pan.jabatanPanitia);
+    if (hasPeng) {
+      details.push('Pengawas ' + d.slots.map(function(sl) {
+        return 'Jam ' + sl.jamKe + ' ' + sl.ruang + ' (' + sl.mataPelajaran + ')';
+      }).join(' • '));
+    }
+    var panMins = hasPan ? (parseTimeMinutesGs(d.pan.jamHadirKhusus || defPanJam) || 420) : null;
+    var pengMins = null;
+    if (hasPeng) {
+      pengMins = parseTimeMinutesGs(defPengJam) || 440;
+      if (String(kCfg.modeJamPengawas || '') === 'sesuai_sesi_pertama') {
+        var minStart = null;
+        for (var si = 0; si < d.slots.length; si++) {
+          var sm = parseTimeMinutesGs(d.slots[si].waktuMulai);
+          if (sm !== null && (minStart === null || sm < minStart)) minStart = sm;
+        }
+        if (minStart !== null) pengMins = Math.max(0, minStart - 10);
+      }
+    }
+    var minBatas = (panMins !== null && pengMins !== null) ? Math.min(panMins, pengMins) : (panMins !== null ? panMins : pengMins);
+    result.push({
+      personKey: d.personKey,
+      nama: d.nama,
+      peranKegiatan: peran,
+      detailTugas: details.join(' | '),
+      batasHadir: formatMinutesGs(minBatas || 440)
+    });
+  }
+  return result;
 }
 
 function ensureSpSheet(ss) {
@@ -2657,6 +3231,11 @@ const STORAGE_KEY_WA_GATEWAY_PROVIDER = 'smp_nurul_abror_wa_gateway_provider_v1'
 const STORAGE_KEY_WA_GATEWAY_URL = 'smp_nurul_abror_wa_gateway_url_v1';
 const STORAGE_KEY_WA_GROUP_ID = 'smp_nurul_abror_wa_group_id_v1';
 const STORAGE_KEY_WA_APP_URL = 'smp_nurul_abror_wa_app_url_v1';
+const STORAGE_KEY_KEGIATAN_CONFIG = 'smp_nurul_abror_kegiatan_config_v1';
+const STORAGE_KEY_KEGIATAN_PANITIA = 'smp_nurul_abror_kegiatan_panitia_v1';
+const STORAGE_KEY_KEGIATAN_JADWAL = 'smp_nurul_abror_kegiatan_jadwal_v1';
+const STORAGE_KEY_KEGIATAN_LOGS = 'smp_nurul_abror_kegiatan_logs_v1';
+const STORAGE_KEY_HAS_REMOTE_KEGIATAN = 'smp_nurul_abror_has_remote_kegiatan_v1';
 
 export const DEFAULT_WHATSAPP_GROUP_URL = 'https://chat.whatsapp.com/B8rLv6MTwFeHVf8Ejm70jC';
 
@@ -2894,6 +3473,17 @@ export function getStoredSettings(): AppSettings {
     (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_WA_APP_URL) : null) ||
     (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '');
 
+  const rawKegiatanCfg = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_KEGIATAN_CONFIG) : null;
+  let kegiatanConfig: KegiatanConfig = { ...DEFAULT_ASAS_CONFIG };
+  if (rawKegiatanCfg) {
+    try {
+      const parsed = JSON.parse(rawKegiatanCfg);
+      if (parsed && typeof parsed === 'object') {
+        kegiatanConfig = { ...DEFAULT_ASAS_CONFIG, ...parsed };
+      }
+    } catch {}
+  }
+
   return {
     webAppUrl,
     sheetUrl,
@@ -2928,7 +3518,8 @@ export function getStoredSettings(): AppSettings {
     waGatewayProvider,
     waGatewayUrl,
     waGroupId,
-    waAppPublicUrl
+    waAppPublicUrl,
+    kegiatanConfig
   };
 }
 
@@ -2969,6 +3560,7 @@ export function saveStoredSettings(settings: Partial<AppSettings>) {
   if (settings.waGatewayUrl !== undefined) localStorage.setItem(STORAGE_KEY_WA_GATEWAY_URL, settings.waGatewayUrl.trim());
   if (settings.waGroupId !== undefined) localStorage.setItem(STORAGE_KEY_WA_GROUP_ID, settings.waGroupId.trim());
   if (settings.waAppPublicUrl !== undefined) localStorage.setItem(STORAGE_KEY_WA_APP_URL, settings.waAppPublicUrl.trim());
+  if (settings.kegiatanConfig !== undefined) localStorage.setItem(STORAGE_KEY_KEGIATAN_CONFIG, JSON.stringify(settings.kegiatanConfig));
 }
 
 export function resetMasterDataToOfficial(): MasterGuruStaf[] {
@@ -3173,6 +3765,14 @@ function parseRemoteSettings(raw: Record<string, any>): Partial<AppSettings> {
   if (raw.waAppPublicUrl !== undefined) {
     result.waAppPublicUrl = String(raw.waAppPublicUrl).trim();
   }
+  if (raw.kegiatanConfig !== undefined) {
+    try {
+      const parsed = typeof raw.kegiatanConfig === 'string' ? JSON.parse(raw.kegiatanConfig) : raw.kegiatanConfig;
+      if (parsed && typeof parsed === 'object') {
+        result.kegiatanConfig = { ...DEFAULT_ASAS_CONFIG, ...parsed };
+      }
+    } catch {}
+  }
   return result;
 }
 
@@ -3222,6 +3822,64 @@ export function saveLocalSpData(list: DataSpRecord[]) {
 export function hasRemoteSpSheetSupport(): boolean {
   if (typeof window === 'undefined') return false;
   return localStorage.getItem(STORAGE_KEY_HAS_REMOTE_SP) === 'true';
+}
+
+export function getLocalKegiatanPanitia(): KegiatanPanitiaItem[] {
+  if (typeof window === 'undefined') return OFFICIAL_ASAS_PANITIA;
+  const stored = localStorage.getItem(STORAGE_KEY_KEGIATAN_PANITIA);
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  saveLocalKegiatanPanitia(OFFICIAL_ASAS_PANITIA);
+  return OFFICIAL_ASAS_PANITIA;
+}
+
+export function saveLocalKegiatanPanitia(list: KegiatanPanitiaItem[]) {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(STORAGE_KEY_KEGIATAN_PANITIA, JSON.stringify(list));
+}
+
+export function getLocalKegiatanJadwal(): KegiatanPengawasSlot[] {
+  if (typeof window === 'undefined') return OFFICIAL_ASAS_PENGAWAS;
+  const stored = localStorage.getItem(STORAGE_KEY_KEGIATAN_JADWAL);
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  saveLocalKegiatanJadwal(OFFICIAL_ASAS_PENGAWAS);
+  return OFFICIAL_ASAS_PENGAWAS;
+}
+
+export function saveLocalKegiatanJadwal(list: KegiatanPengawasSlot[]) {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(STORAGE_KEY_KEGIATAN_JADWAL, JSON.stringify(list));
+}
+
+export function getLocalKegiatanLogs(): KegiatanLogRecord[] {
+  if (typeof window === 'undefined') return [];
+  const stored = localStorage.getItem(STORAGE_KEY_KEGIATAN_LOGS);
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return [];
+}
+
+export function saveLocalKegiatanLogs(list: KegiatanLogRecord[]) {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(STORAGE_KEY_KEGIATAN_LOGS, JSON.stringify(list));
+}
+
+export function hasRemoteKegiatanSheetSupport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return localStorage.getItem(STORAGE_KEY_HAS_REMOTE_KEGIATAN) === 'true';
 }
 
 /**
@@ -3292,6 +3950,10 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
   hasRemoteCutiSheet?: boolean;
   sp?: DataSpRecord[];
   hasRemoteSpSheet?: boolean;
+  kegiatanPanitia?: KegiatanPanitiaItem[];
+  kegiatanJadwal?: KegiatanPengawasSlot[];
+  kegiatanLogs?: KegiatanLogRecord[];
+  hasRemoteKegiatanSheet?: boolean;
   settings?: Partial<AppSettings>;
   waGatewayStatus?: WaGatewayStatus;
   jadwal?: JadwalSlot[];
@@ -3311,6 +3973,10 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
       hasRemoteCutiSheet: false,
       sp: getLocalSpData(),
       hasRemoteSpSheet: false,
+      kegiatanPanitia: getLocalKegiatanPanitia(),
+      kegiatanJadwal: getLocalKegiatanJadwal(),
+      kegiatanLogs: getLocalKegiatanLogs(),
+      hasRemoteKegiatanSheet: false,
       jadwal: getLocalJadwal(),
       message: 'Mode Demo/Lokal (Belum ada URL Apps Script)'
     };
@@ -3411,6 +4077,31 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         saveStoredSettings(remoteSettings);
       }
 
+      const hasRemoteKegiatan = Array.isArray(json.kegiatanPanitia) && Array.isArray(json.kegiatanJadwal);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY_HAS_REMOTE_KEGIATAN, hasRemoteKegiatan ? 'true' : 'false');
+      }
+      const kegiatanPanitia: KegiatanPanitiaItem[] =
+        Array.isArray(json.kegiatanPanitia) && json.kegiatanPanitia.length > 0
+          ? json.kegiatanPanitia
+          : getLocalKegiatanPanitia();
+      if (Array.isArray(json.kegiatanPanitia) && json.kegiatanPanitia.length > 0) {
+        saveLocalKegiatanPanitia(kegiatanPanitia);
+      }
+      const kegiatanJadwal: KegiatanPengawasSlot[] =
+        Array.isArray(json.kegiatanJadwal) && json.kegiatanJadwal.length > 0
+          ? json.kegiatanJadwal
+          : getLocalKegiatanJadwal();
+      if (Array.isArray(json.kegiatanJadwal) && json.kegiatanJadwal.length > 0) {
+        saveLocalKegiatanJadwal(kegiatanJadwal);
+      }
+      const kegiatanLogs: KegiatanLogRecord[] = Array.isArray(json.kegiatanLogs)
+        ? json.kegiatanLogs
+        : getLocalKegiatanLogs();
+      if (Array.isArray(json.kegiatanLogs)) {
+        saveLocalKegiatanLogs(kegiatanLogs);
+      }
+
       return {
         success: true,
         master,
@@ -3419,6 +4110,10 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         hasRemoteCutiSheet: hasRemoteCuti,
         sp: spList,
         hasRemoteSpSheet: hasRemoteSp,
+        kegiatanPanitia,
+        kegiatanJadwal,
+        kegiatanLogs,
+        hasRemoteKegiatanSheet: hasRemoteKegiatan,
         settings: remoteSettings,
         waGatewayStatus: json.waGatewayStatus,
         jadwal,
@@ -3436,6 +4131,10 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         hasRemoteCutiSheet: false,
         sp: getLocalSpData(),
         hasRemoteSpSheet: false,
+        kegiatanPanitia: getLocalKegiatanPanitia(),
+        kegiatanJadwal: getLocalKegiatanJadwal(),
+        kegiatanLogs: getLocalKegiatanLogs(),
+        hasRemoteKegiatanSheet: false,
         jadwal: getLocalJadwal(),
         message: json?.message || `Gagal mengambil data dari Google Apps Script (HTTP ${res.status}).`
       };
@@ -3450,6 +4149,10 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
       hasRemoteCutiSheet: false,
       sp: getLocalSpData(),
       hasRemoteSpSheet: false,
+      kegiatanPanitia: getLocalKegiatanPanitia(),
+      kegiatanJadwal: getLocalKegiatanJadwal(),
+      kegiatanLogs: getLocalKegiatanLogs(),
+      hasRemoteKegiatanSheet: false,
       jadwal: getLocalJadwal(),
       message: `Koneksi ke Apps Script gagal: ${err.message || 'CORS / Network Error'}. Menggunakan data lokal.`
     };
@@ -4714,6 +5417,223 @@ export async function sendWaReminderRemote(
       sent: false,
       message: `Gagal mengirim pengingat WA via Apps Script: ${err.message || 'Error jaringan'}.`
     };
+  }
+}
+
+export async function postSaveKegiatanPanitia(
+  webAppUrl: string,
+  records: KegiatanPanitiaItem[]
+): Promise<{ success: boolean; syncedToSheet: boolean; needsScriptUpdate?: boolean; message: string }> {
+  saveLocalKegiatanPanitia(records);
+  if (!webAppUrl) {
+    return { success: true, syncedToSheet: false, message: 'Susunan Panitia disimpan secara lokal.' };
+  }
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'saveKegiatanPanitia', records })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEY_HAS_REMOTE_KEGIATAN, 'true');
+      return { success: true, syncedToSheet: true, message: json.message || 'Susunan Panitia tersinkron ke Google Sheets.' };
+    }
+    const msg = String(json?.message || '');
+    const needsUpdate = msg.toLowerCase().includes('aksi tidak dikenali');
+    return {
+      success: true,
+      syncedToSheet: false,
+      needsScriptUpdate: needsUpdate,
+      message: needsUpdate
+        ? 'Tersimpan lokal. Salin ulang kode Apps Script terbaru agar tab Kegiatan_Panitia otomatis terbuat di Google Sheets.'
+        : (msg || `Tersimpan lokal (HTTP ${res.status}).`)
+    };
+  } catch (err: any) {
+    return { success: true, syncedToSheet: false, message: `Tersimpan lokal (${err.message || 'Error jaringan'}).` };
+  }
+}
+
+export async function postSaveKegiatanJadwal(
+  webAppUrl: string,
+  records: KegiatanPengawasSlot[]
+): Promise<{ success: boolean; syncedToSheet: boolean; needsScriptUpdate?: boolean; message: string }> {
+  saveLocalKegiatanJadwal(records);
+  if (!webAppUrl) {
+    return { success: true, syncedToSheet: false, message: 'Jadwal Pengawas disimpan secara lokal.' };
+  }
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'saveKegiatanJadwal', records })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      if (typeof window !== 'undefined') localStorage.setItem(STORAGE_KEY_HAS_REMOTE_KEGIATAN, 'true');
+      return { success: true, syncedToSheet: true, message: json.message || 'Jadwal Pengawas tersinkron ke Google Sheets.' };
+    }
+    const msg = String(json?.message || '');
+    const needsUpdate = msg.toLowerCase().includes('aksi tidak dikenali');
+    return {
+      success: true,
+      syncedToSheet: false,
+      needsScriptUpdate: needsUpdate,
+      message: needsUpdate
+        ? 'Tersimpan lokal. Salin ulang kode Apps Script terbaru agar tab Kegiatan_Jadwal otomatis terbuat di Google Sheets.'
+        : (msg || `Tersimpan lokal (HTTP ${res.status}).`)
+    };
+  } catch (err: any) {
+    return { success: true, syncedToSheet: false, message: `Tersimpan lokal (${err.message || 'Error jaringan'}).` };
+  }
+}
+
+export async function postSaveKegiatanLog(
+  webAppUrl: string,
+  record: KegiatanLogRecord
+): Promise<{ success: boolean; syncedToSheet: boolean; needsScriptUpdate?: boolean; message: string; id?: string }> {
+  const current = getLocalKegiatanLogs();
+  const normKey = `${record.nama.trim().toLowerCase()}_${record.tanggal.trim()}`;
+  const updated = [
+    record,
+    ...current.filter((l) => l.id !== record.id && `${l.nama.trim().toLowerCase()}_${l.tanggal.trim()}` !== normKey)
+  ];
+  saveLocalKegiatanLogs(updated);
+
+  if (!webAppUrl) {
+    return { success: true, syncedToSheet: false, message: `Presensi kegiatan ${record.nama} tersimpan secara lokal.`, id: record.id };
+  }
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'saveKegiatanLog', data: record })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      return { success: true, syncedToSheet: true, message: json.message || 'Presensi kegiatan tersimpan ke Google Sheets.', id: json.id || record.id };
+    }
+    const msg = String(json?.message || '');
+    const needsUpdate = msg.toLowerCase().includes('aksi tidak dikenali');
+    return {
+      success: true,
+      syncedToSheet: false,
+      needsScriptUpdate: needsUpdate,
+      message: needsUpdate
+        ? 'Tersimpan di browser. Perbarui kode Apps Script di Google Sheets agar sheet Log_Presensi_Kegiatan aktif.'
+        : (msg || `Tersimpan di browser (HTTP ${res.status}).`),
+      id: record.id
+    };
+  } catch (err: any) {
+    return { success: true, syncedToSheet: false, message: `Tersimpan di browser (${err.message || 'Error jaringan'}).`, id: record.id };
+  }
+}
+
+export async function postBatchSaveKegiatanLogs(
+  webAppUrl: string,
+  records: KegiatanLogRecord[],
+  autoAlpaOnly: boolean = false
+): Promise<{ success: boolean; syncedToSheet: boolean; inserted: number; updated: number; message: string }> {
+  const current = getLocalKegiatanLogs();
+  const map = new Map<string, KegiatanLogRecord>();
+  for (const c of current) {
+    map.set(`${c.nama.trim().toLowerCase()}_${c.tanggal.trim()}`, c);
+  }
+  let localInserted = 0;
+  let localUpdated = 0;
+  for (const r of records) {
+    const k = `${r.nama.trim().toLowerCase()}_${r.tanggal.trim()}`;
+    if (map.has(k)) {
+      if (!autoAlpaOnly) {
+        map.set(k, r);
+        localUpdated++;
+      }
+    } else {
+      map.set(k, r);
+      localInserted++;
+    }
+  }
+  saveLocalKegiatanLogs(Array.from(map.values()));
+
+  if (!webAppUrl) {
+    return {
+      success: true,
+      syncedToSheet: false,
+      inserted: localInserted,
+      updated: localUpdated,
+      message: `${localInserted} baru, ${localUpdated} diperbarui secara lokal.`
+    };
+  }
+
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'batchSaveKegiatanLogs', logs: records, autoAlpaOnly })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      return {
+        success: true,
+        syncedToSheet: true,
+        inserted: Number(json.inserted ?? localInserted),
+        updated: Number(json.updated ?? localUpdated),
+        message: json.message || 'Presensi kegiatan tersinkron ke Google Sheets.'
+      };
+    }
+    return {
+      success: true,
+      syncedToSheet: false,
+      inserted: localInserted,
+      updated: localUpdated,
+      message: json?.message || 'Tersimpan lokal (Apps Script perlu diperbarui untuk sinkronisasi sheet Log_Presensi_Kegiatan).'
+    };
+  } catch (err: any) {
+    return {
+      success: true,
+      syncedToSheet: false,
+      inserted: localInserted,
+      updated: localUpdated,
+      message: `Tersimpan lokal (${err.message || 'Error jaringan'}).`
+    };
+  }
+}
+
+export async function deleteKegiatanLogRemote(
+  webAppUrl: string,
+  id: string
+): Promise<{ success: boolean; message: string }> {
+  const current = getLocalKegiatanLogs();
+  saveLocalKegiatanLogs(current.filter((l) => l.id !== id));
+  if (!webAppUrl) return { success: true, message: 'Dihapus secara lokal.' };
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'deleteKegiatanLog', id })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      return { success: true, message: json.message || 'Log kegiatan dihapus dari Google Sheets.' };
+    }
+    return { success: true, message: json?.message || 'Dihapus dari browser.' };
+  } catch {
+    return { success: true, message: 'Dihapus dari browser.' };
   }
 }
 

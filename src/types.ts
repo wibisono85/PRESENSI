@@ -27,6 +27,7 @@ export type ActiveTab =
   | 'jadwal'
   | 'kelola_jadwal'
   | 'sp_pembinaan'
+  | 'kegiatan'
   | 'setup'
   | 'diagnostik';
 
@@ -203,6 +204,61 @@ export interface AppSettings {
   waGatewayUrl?: string; // URL endpoint gateway (opsional, default Fonnte)
   waGroupId?: string; // ID Grup WA tujuan (mis. 120363xxx@g.us)
   waAppPublicUrl?: string; // Tautan aplikasi untuk dicantumkan dalam pesan pengingat WA
+  kegiatanConfig?: KegiatanConfig; // Pengaturan Mode Kegiatan / Ujian Khusus (ASAS, ATS, dll.)
+}
+
+export interface KegiatanConfig {
+  id: string;
+  namaKegiatan: string;
+  aktif: boolean;
+  tanggalMulai: string; // YYYY-MM-DD
+  tanggalSelesai: string; // YYYY-MM-DD
+  jamHadirPanitia: string; // Default '07:00'
+  jamHadirPengawas: string; // Default '07:20'
+  modeJamPengawas: 'tetap_pagi' | 'sesuai_sesi_pertama';
+  modeRegulerSelamaKegiatan: 'ganti_jadwal_kegiatan' | 'paralel_staf_tetap';
+  graceMenitAutoAlpa?: number;
+}
+
+export interface KegiatanPanitiaItem {
+  id: string;
+  jabatanPanitia: string;
+  nama: string;
+  uraianTugas: string;
+  jamHadirKhusus?: string;
+  aktif?: boolean;
+}
+
+export interface KegiatanPengawasSlot {
+  id: string;
+  tanggal: string; // YYYY-MM-DD
+  hari: HariSekolah;
+  jamKe: number;
+  ruang: string;
+  mataPelajaran: string;
+  namaPengawas: string;
+  waktuMulai: string; // HH:mm
+  waktuSelesai: string; // HH:mm
+  jamHadirKhusus?: string;
+}
+
+export interface KegiatanLogRecord {
+  id: string;
+  timestamp: string; // YYYY-MM-DD HH:mm:ss
+  kegiatanId: string;
+  namaKegiatan: string;
+  tanggal: string; // YYYY-MM-DD
+  hari: HariSekolah;
+  nama: string;
+  peranKegiatan: 'Panitia' | 'Pengawas' | 'Panitia & Pengawas';
+  detailTugas: string;
+  jamDatang: string; // HH:mm or '-'
+  batasHadir: string; // HH:mm
+  status: StatusPresensi;
+  keterangan: string;
+  metodePresensi?: 'Manual' | 'QR HP Guru' | 'QR Kios Piket';
+  koordinatLokasi?: string;
+  penggantiUntuk?: string;
 }
 
 export interface TestApiResponse {

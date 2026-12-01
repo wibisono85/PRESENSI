@@ -8,6 +8,7 @@ import {
   StatusPresensi
 } from '../types';
 import { formatDateISO, getHariFromDate, isJumat, isSchoolHolidayDate } from './dateUtils';
+import { isKegiatanActiveOnDate } from './kegiatanUtils';
 import {
   evaluateTeacherScheduleForDay,
   getDefaultAlpaStatus,
@@ -218,10 +219,20 @@ export function computeMissingAutoAlpaLogs(params: {
     if (isSchoolHolidayDate(tanggal, settings.hariLibur)) continue;
     if (tanggal > todayISO) continue;
 
+    const isKegiatanToday = isKegiatanActiveOnDate(tanggal, settings.kegiatanConfig, settings.hariLibur);
+    const modeReguler = settings.kegiatanConfig?.modeRegulerSelamaKegiatan || 'ganti_jadwal_kegiatan';
+    if (isKegiatanToday && modeReguler === 'ganti_jadwal_kegiatan') {
+      continue;
+    }
+
     const isToday = tanggal === todayISO;
 
     for (const teacher of masterList) {
       if (!teacher.nama || !teacher.nama.trim()) continue;
+      if (isKegiatanToday && modeReguler === 'paralel_staf_tetap') {
+        const rule = resolveTeacherAttendanceRule(teacher, jadwalList, undefined, settings.attendanceRuleOverrides);
+        if (rule.ruleMode !== 'wajib_harian') continue;
+      }
       const key = `${teacher.nama.trim().toLowerCase()}_${tanggal}`;
       if (existingKeys.has(key)) continue;
       if (isCoveredByActiveCuti(teacher.nama, tanggal, cutiList)) continue;

@@ -6,7 +6,8 @@ import {
   StatusPresensi,
   HariSekolah,
   JadwalSlot,
-  DataCutiRecord
+  DataCutiRecord,
+  KegiatanLogRecord
 } from '../types';
 import {
   calculateDistanceMeters,
@@ -26,6 +27,13 @@ import { evaluateStatus24h, parseAndFormat24hTime, timeToMinutes, minutesToTime 
 import { evaluateTeacherAttendanceStatus, evaluateTeacherScheduleForDay, determineTeacherPeran, isTeacherWajibHadir, resolveTeacherAttendanceRule, isGuruBkJabatan } from '../utils/scheduleTimeEvaluator';
 import { computeTeacherAutoAlpaDeadline } from '../utils/autoAlpaUtils';
 import { findActiveCutiForTeacher, formatSubstituteAttendanceNote, getSubstitutedSchedulesForDay } from '../utils/cutiUtils';
+import {
+  DailyKegiatanDuty,
+  evaluateKegiatanArrivalStatus,
+  findKegiatanDutyForPerson,
+  isSameKegiatanPerson,
+  normalizeKegiatanPersonKey
+} from '../utils/kegiatanUtils';
 import { getMasterDataSourceLabel, getRawMapelByDay, verifyPinRemote, DEFAULT_WHATSAPP_GROUP_URL } from '../utils/googleAppsScript';
 import { buildMapelString, isJadwalTidakDitemukan } from '../utils/jadwalEngine';
 import { QrCameraScanner } from './QrCameraScanner';
@@ -73,6 +81,10 @@ interface MobileSelfPresensiProps {
   onSaveSettings?: (settings: Partial<AppSettings>) => Promise<void>;
   onOpenGpsSettings?: () => void;
   jadwalList?: JadwalSlot[];
+  kegiatanActiveToday?: boolean;
+  dailyKegiatanDuties?: DailyKegiatanDuty[];
+  kegiatanLogs?: KegiatanLogRecord[];
+  onSaveKegiatanLog?: (log: KegiatanLogRecord) => Promise<{ success: boolean; syncedToSheet: boolean; message: string; id?: string }>;
 }
 
 export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
@@ -86,7 +98,11 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
   onSaveLog,
   onSaveSettings,
   onOpenGpsSettings,
-  jadwalList
+  jadwalList,
+  kegiatanActiveToday = false,
+  dailyKegiatanDuties = [],
+  kegiatanLogs = [],
+  onSaveKegiatanLog
 }) => {
   const [currentCoords, setCurrentCoords] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
   const [geoStatus, setGeoStatus] = useState<'locating' | 'success' | 'error' | 'denied'>('locating');
@@ -220,10 +236,24 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       })
     : [];
 
+  // Kegiatan duty & log lookup when Mode Kegiatan is active today
+  const kegiatanDuty =
+    kegiatanActiveToday && teacher
+      ? findKegiatanDutyForPerson(teacher.nama, dailyKegiatanDuties)
+      : undefined;
+
+  const todayKegiatanLog =
+    kegiatanActiveToday && kegiatanDuty
+      ? kegiatanLogs.find(
+          (l) => l.tanggal === todayISO && isSameKegiatanPerson(l.nama, kegiatanDuty.nama)
+        )
+      : undefined;
+
   // Today's attendance log & active Cuti check for this teacher
   const todayLog = existingLogs.find(
     l => l.nama.trim().toLowerCase() === selectedTeacherName.trim().toLowerCase() && l.tanggal === todayISO
   );
+  const effectiveTodayLog = kegiatanDuty ? todayKegiatanLog : todayLog;
   const activeCutiToday = teacher
     ? findActiveCutiForTeacher(teacher.nama, todayISO, cutiList, existingLogs)
     : null;
@@ -243,8 +273,11 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       )
     : null;
   const expectedStatusForTodayLog = expectedEval?.status || null;
-  const effectiveTodayThreshold = expectedEval?.thresholdUsed || activeThreshold;
+  const effectiveTodayThreshold = kegiatanDuty
+    ? kegiatanDuty.batasHadir
+    : expectedEval?.thresholdUsed || activeThreshold;
   const isStatusMismatched = Boolean(
+    !kegiatanDuty &&
     todayLog &&
     todayLog.status === 'Terlambat' &&
     expectedStatusForTodayLog === 'Tepat Waktu'
@@ -345,6 +378,11 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
   }) => {
     if (!teacher) return '';
     const tglLabel = formatLongDateIndonesian(todayISO);
+    const jadwalDisplay =
+      params.jadwalText ||
+      (kegiatanDuty
+        ? `${settings.kegiatanConfig?.namaKegiatan || 'Kegiatan'}: ${kegiatanDuty.detailTugas}`
+        : todayScheduleSummaryText);
     const lines = [
       `Assalamu'alaikum Wr. Wb.`,
       `*LAPORAN KETIDAKHADIRAN GURU / STAF*`,
@@ -355,7 +393,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       `• Hari/Tanggal: ${hariIni}, ${tglLabel}`,
       `• Status: *${params.status}*`,
       `• Keterangan/Alasan: ${params.reason || '-'}`,
-      `• Jadwal Mengajar: ${params.jadwalText || todayScheduleSummaryText}`,
+      `• Jadwal / Tugas: ${jadwalDisplay}`,
       `• Tugas untuk Siswa: ${params.task && params.task.trim() ? params.task.trim() : '-'}`,
       `• Info Kuota (${teacherQuotaSummary.periodLabel}): Izin ${teacherQuotaSummary.izin}/${teacherQuotaSummary.maxIzin} | Sakit ${teacherQuotaSummary.sakit}/${teacherQuotaSummary.maxSakit} | Dinas ${teacherQuotaSummary.dinas}/${teacherQuotaSummary.maxDinas} | Alpa ${teacherQuotaSummary.alpa}/${teacherQuotaSummary.maxAlpa}`,
       ``,
@@ -396,7 +434,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       return;
     }
 
-    if (activeCutiToday || todayLog?.status === 'Cuti') {
+    if (activeCutiToday || effectiveTodayLog?.status === 'Cuti') {
       setAbsenceError('Anda masih tercatat dalam masa Cuti resmi. Tidak perlu mengajukan izin harian.');
       return;
     }
@@ -420,7 +458,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       return;
     }
 
-    if (hasAnyTeachingToday && !cleanTask) {
+    if (!kegiatanDuty && hasAnyTeachingToday && !cleanTask) {
       setAbsenceError(
         'Anda memiliki jadwal mengajar hari ini. Mohon isi kolom Tugas untuk Siswa (atau tuliskan titipan tugas ke guru piket).'
       );
@@ -435,21 +473,47 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
     const fullKet = `${ketParts.join(' | ')}${subNote ? ` ${subNote}` : ''} [Pengajuan Mandiri Dari Rumah]`;
 
     const newLog: LogPresensi = {
-      id: todayLog?.id || `LOG-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      id: effectiveTodayLog?.id || `LOG-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       timestamp: now.toISOString(),
       tanggal: todayISO,
       hari: hariIni,
       nama: teacher.nama,
       jabatan: teacher.jabatan,
-      mapelHariIni: hasAnyTeachingToday ? todayScheduleSummaryText : (scheduleEval?.mapelHariIni || mapelHariIni),
+      mapelHariIni: kegiatanDuty
+        ? `${settings.kegiatanConfig?.namaKegiatan || 'Kegiatan'}: ${kegiatanDuty.detailTugas}`
+        : hasAnyTeachingToday
+        ? todayScheduleSummaryText
+        : scheduleEval?.mapelHariIni || mapelHariIni,
       jamDatang: '-',
       status: absenceType,
       keterangan: fullKet,
       metodePresensi: 'QR HP Guru',
-      peran: ruleInfo?.peran || determineTeacherPeran(teacher, jadwalList, undefined, settings.attendanceRuleOverrides)
+      peran: kegiatanDuty ? kegiatanDuty.peranKegiatan : (ruleInfo?.peran || determineTeacherPeran(teacher, jadwalList, undefined, settings.attendanceRuleOverrides))
     };
 
-    const res = await onSaveLog(newLog);
+    let res: { success: boolean; message: string; id?: string };
+    if (kegiatanDuty && onSaveKegiatanLog && settings.kegiatanConfig) {
+      const slug = normalizeKegiatanPersonKey(kegiatanDuty.nama).replace(/[^a-z0-9]+/g, '-').slice(0, 24);
+      const kegLog: KegiatanLogRecord = {
+        id: todayKegiatanLog?.id || `KEG-${todayISO}-${slug}`,
+        timestamp: now.toISOString(),
+        kegiatanId: settings.kegiatanConfig.id,
+        namaKegiatan: settings.kegiatanConfig.namaKegiatan,
+        tanggal: todayISO,
+        hari: hariIni,
+        nama: kegiatanDuty.nama,
+        peranKegiatan: kegiatanDuty.peranKegiatan,
+        detailTugas: kegiatanDuty.detailTugas,
+        jamDatang: '-',
+        batasHadir: kegiatanDuty.batasHadir,
+        status: absenceType,
+        keterangan: fullKet,
+        metodePresensi: 'QR HP Guru'
+      };
+      res = await onSaveKegiatanLog(kegLog);
+    } else {
+      res = await onSaveLog(newLog);
+    }
     setIsSubmittingAbsence(false);
 
     if (res.success) {
@@ -634,7 +698,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       return;
     }
 
-    if (activeCutiToday || todayLog?.status === 'Cuti') {
+    if (activeCutiToday || effectiveTodayLog?.status === 'Cuti') {
       const endLabel = activeCutiToday?.tanggalSelesai
         ? formatLongDateIndonesian(activeCutiToday.tanggalSelesai)
         : todayISO;
@@ -701,10 +765,65 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       }
     }
 
-    // 4. Save attendance with intelligent schedule-based evaluation & principal rule
+    // 4. Save attendance (route to Log_Presensi_Kegiatan when active Kegiatan duty exists)
     setIsSubmitting(true);
     const now = new Date();
     const jamSekarang = formatTimeHHMM(now);
+    const sourceBadge = scannedViaGoogleLens
+      ? 'Google Lens'
+      : scannedCode
+      ? 'Scan Poster Gerbang'
+      : 'Presensi Mandiri';
+    const distBadge = distanceMeters !== null ? ` • ${distanceMeters.toLocaleString('id-ID')}m` : '';
+
+    if (kegiatanDuty && onSaveKegiatanLog && settings.kegiatanConfig) {
+      const kegEval = evaluateKegiatanArrivalStatus(jamSekarang, kegiatanDuty.batasHadir);
+      const slug = normalizeKegiatanPersonKey(kegiatanDuty.nama).replace(/[^a-z0-9]+/g, '-').slice(0, 24);
+      const kegLog: KegiatanLogRecord = {
+        id: todayKegiatanLog?.id || `KEG-${todayISO}-${slug}`,
+        timestamp: now.toISOString(),
+        kegiatanId: settings.kegiatanConfig.id,
+        namaKegiatan: settings.kegiatanConfig.namaKegiatan,
+        tanggal: todayISO,
+        hari: hariIni,
+        nama: kegiatanDuty.nama,
+        peranKegiatan: kegiatanDuty.peranKegiatan,
+        detailTugas: kegiatanDuty.detailTugas,
+        jamDatang: jamSekarang,
+        batasHadir: kegiatanDuty.batasHadir,
+        status: kegEval.status,
+        keterangan: `${kegEval.keterangan} [${sourceBadge}${distBadge}]`,
+        metodePresensi: 'QR HP Guru',
+        koordinatLokasi: currentCoords ? `${currentCoords.lat.toFixed(6)}, ${currentCoords.lng.toFixed(6)}` : undefined
+      };
+
+      const res = await onSaveKegiatanLog(kegLog);
+      setIsSubmitting(false);
+      setIsScannerOpen(false);
+
+      if (res.success) {
+        recordDeviceLock(todayISO, teacher.nama);
+        playSuccessChime();
+        setResultModal({
+          status: 'success',
+          title: kegEval.status === 'Tepat Waktu' ? `Presensi ${kegiatanDuty.peranKegiatan} Berhasil!` : `Presensi ${kegiatanDuty.peranKegiatan} (Terlambat)`,
+          message: `Kehadiran ${kegiatanDuty.nama} (${settings.kegiatanConfig.namaKegiatan}) tercatat dengan batas ${kegiatanDuty.batasHadir} WIB.`,
+          jam: jamSekarang,
+          statusPresensi: kegEval.status
+        });
+      } else {
+        playErrorBeep();
+        setResultModal({
+          status: 'warning',
+          title: 'Tersimpan Offline',
+          message: res.message || 'Presensi kegiatan disimpan di HP dan akan disinkronkan saat terhubung internet.',
+          jam: jamSekarang,
+          statusPresensi: kegEval.status
+        });
+      }
+      return;
+    }
+
     const defaultThreshold = settings.jamMasukThreshold || '07:25';
     const evalResult = evaluateTeacherAttendanceStatus(
       jamSekarang,
@@ -721,7 +840,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
     const status: StatusPresensi = evalResult.status;
 
     const subNote = formatSubstituteAttendanceNote(teacher);
-    let ketDetail = `${evalResult.keterangan}${subNote ? ' ' + subNote : ''} [${scannedViaGoogleLens ? 'Google Lens' : (scannedCode ? 'Scan Poster Gerbang' : 'Presensi Mandiri')}${distanceMeters !== null ? ' • ' + distanceMeters.toLocaleString('id-ID') + 'm' : ''}]`;
+    let ketDetail = `${evalResult.keterangan}${subNote ? ' ' + subNote : ''} [${sourceBadge}${distBadge}]`;
 
     const newLog: LogPresensi = {
       id: todayLog?.id || `LOG-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
@@ -811,7 +930,12 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
           <Clock className="w-3.5 h-3.5 text-yellow-300 shrink-0" />
           <span>
             {hariIni}, {todayISO} &bull;{' '}
-            {teacher && ruleInfo ? (
+            {kegiatanDuty ? (
+              <>
+                {kegiatanDuty.peranKegiatan} ({settings.kegiatanConfig?.namaKegiatan}): Batas Hadir{' '}
+                <strong className="text-yellow-200">{kegiatanDuty.batasHadir} WIB</strong>
+              </>
+            ) : teacher && ruleInfo ? (
               ruleInfo.ruleMode === 'sesuai_jadwal' ? (
                 hasTeachingTodayMain && personalBatasGuru ? (
                   <>Batas Masuk Anda Hari Ini: <strong className="text-yellow-200">{personalBatasGuru} WIB</strong> (Sesuai Jadwal)</>
@@ -896,6 +1020,45 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
 
             return (
               <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 flex flex-col gap-2.5 text-xs">
+                {kegiatanActiveToday && settings.kegiatanConfig && (
+                  <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-[11px] text-indigo-950 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-indigo-900 uppercase tracking-wider text-[10px]">
+                        Mode Kegiatan Aktif: {settings.kegiatanConfig.namaKegiatan}
+                      </span>
+                      {kegiatanDuty && (
+                        <span className="px-2 py-0.5 bg-[#2F5597] text-white rounded-full text-[9.5px] font-black">
+                          {kegiatanDuty.peranKegiatan} &bull; Batas {kegiatanDuty.batasHadir} WIB
+                        </span>
+                      )}
+                    </div>
+                    {kegiatanDuty ? (
+                      <div className="space-y-1 text-indigo-900">
+                        {kegiatanDuty.panitiaInfo && (
+                          <p>
+                            <strong>Tugas Panitia:</strong> {kegiatanDuty.panitiaInfo.jabatanPanitia} ({kegiatanDuty.panitiaInfo.uraianTugas})
+                          </p>
+                        )}
+                        {kegiatanDuty.pengawasSlots.length > 0 && (
+                          <div className="space-y-0.5">
+                            <p className="font-bold">Jadwal Mengawas Hari Ini:</p>
+                            {kegiatanDuty.pengawasSlots.map((slot) => (
+                              <div key={slot.id} className="bg-white/90 border border-indigo-200 rounded-lg px-2 py-1 flex justify-between gap-2">
+                                <span className="font-bold">Jam {slot.jamKe} &bull; {slot.ruang} ({slot.mataPelajaran})</span>
+                                <span className="font-mono text-[10px]">{slot.waktuMulai}-{slot.waktuSelesai}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-indigo-800">
+                        Anda tidak terdaftar sebagai Panitia maupun Pengawas pada hari ini.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {teacher.substitutingFor && teacher.substitutingFor.length > 0 && (
                   <div className="p-2.5 bg-purple-50 border border-purple-200 rounded-xl text-[11px] text-purple-950 space-y-1">
                     <div className="flex items-center justify-between gap-2">
@@ -997,27 +1160,27 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                     </div>
                   </div>
 
-                  {todayLog ? (
+                  {effectiveTodayLog ? (
                     <div className="shrink-0 text-right">
                       <span className={`inline-block px-3 py-1.5 font-black rounded-xl text-xs shadow-xs ${
-                        todayLog.status === 'Tepat Waktu'
+                        effectiveTodayLog.status === 'Tepat Waktu'
                           ? 'bg-emerald-100 text-emerald-800'
-                          : todayLog.status === 'Cuti'
+                          : effectiveTodayLog.status === 'Cuti'
                           ? 'bg-teal-100 text-teal-800 border border-teal-300'
-                          : todayLog.status === 'Izin' || todayLog.status === 'Dinas Luar'
+                          : effectiveTodayLog.status === 'Izin' || effectiveTodayLog.status === 'Dinas Luar'
                           ? 'bg-sky-100 text-sky-800'
-                          : todayLog.status === 'Sakit'
+                          : effectiveTodayLog.status === 'Sakit'
                           ? 'bg-indigo-100 text-indigo-800'
                           : 'bg-rose-100 text-rose-800'
                       }`}>
-                        {todayLog.status === 'Tepat Waktu'
+                        {effectiveTodayLog.status === 'Tepat Waktu'
                           ? '✓ Tepat Waktu'
-                          : todayLog.status === 'Terlambat'
+                          : effectiveTodayLog.status === 'Terlambat'
                           ? '⚠ Terlambat'
-                          : todayLog.status}
-                        {todayLog.jamDatang && todayLog.jamDatang !== '-' ? ` (${todayLog.jamDatang})` : ''}
+                          : effectiveTodayLog.status}
+                        {effectiveTodayLog.jamDatang && effectiveTodayLog.jamDatang !== '-' ? ` (${effectiveTodayLog.jamDatang})` : ''}
                       </span>
-                      {todayLog.statusStaf && todayLog.statusStaf !== '-' && todayLog.statusMengajar && todayLog.statusMengajar !== '-' && (
+                      {!kegiatanDuty && todayLog?.statusStaf && todayLog.statusStaf !== '-' && todayLog.statusMengajar && todayLog.statusMengajar !== '-' && (
                         <span className="block text-[9.5px] text-slate-500 font-mono mt-0.5">
                           {resolvedRule.isGuruBk || (todayLog.peran || '').toLowerCase().includes('bk') || isGuruBkJabatan(teacher.jabatan)
                             ? 'Guru BK'
@@ -1594,7 +1757,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
 
       {/* 4. Tombol Utama Presensi (Sangat Jelas & Besar) */}
       <div className="space-y-3 pt-1">
-        {(activeCutiToday || todayLog?.status === 'Cuti') ? (
+        {(activeCutiToday || effectiveTodayLog?.status === 'Cuti') ? (
           <div className="bg-teal-50 border-2 border-teal-500 rounded-3xl p-5 text-center shadow-md space-y-2.5">
             <div className="w-12 h-12 rounded-full bg-teal-600 text-white flex items-center justify-center mx-auto shadow">
               <CalendarDays className="w-7 h-7" />
@@ -1616,9 +1779,9 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                 )}
               </p>
             )}
-            {(todayLog?.keterangan || activeCutiToday?.catatan) && (
+            {(effectiveTodayLog?.keterangan || activeCutiToday?.catatan) && (
               <p className="text-[11px] text-teal-800 bg-white/80 border border-teal-200 rounded-xl px-3 py-2">
-                {todayLog?.keterangan || activeCutiToday?.catatan}
+                {effectiveTodayLog?.keterangan || activeCutiToday?.catatan}
               </p>
             )}
             <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3 text-left text-[11.5px] text-amber-950 flex items-start gap-2">
@@ -1628,8 +1791,8 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
               </p>
             </div>
           </div>
-        ) : todayLog ? (
-          (todayLog.status || '').startsWith('Alpa') ? (
+        ) : effectiveTodayLog ? (
+          (effectiveTodayLog.status || '').startsWith('Alpa') ? (
             <div className="bg-rose-50 border-2 border-rose-500 rounded-3xl p-5 text-center shadow-md space-y-2">
               <div className="w-12 h-12 rounded-full bg-rose-600 text-white flex items-center justify-center mx-auto shadow">
                 <XCircle className="w-7 h-7" />
@@ -1642,26 +1805,30 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                   {teacher?.nama}
                 </span>
                 <span className="text-[11px] px-2.5 py-0.5 rounded-full font-black bg-rose-200 text-rose-900">
-                  {todayLog.status}
+                  {effectiveTodayLog.status}
                 </span>
               </div>
-              {todayLog.keterangan && (
+              {effectiveTodayLog.keterangan && (
                 <p className="text-[11px] text-rose-800 bg-white/80 border border-rose-200 rounded-xl px-3 py-2 leading-relaxed">
-                  {todayLog.keterangan}
+                  {effectiveTodayLog.keterangan}
                 </p>
               )}
               <p className="text-[11px] text-rose-700">
                 Batas waktu pengisian presensi wajib hadir telah lewat. Hubungi Admin atau Waka Kurikulum apabila Anda memiliki tugas luar/izin/cuti resmi.
               </p>
             </div>
-          ) : todayLog.status === 'Izin' || todayLog.status === 'Sakit' || todayLog.status === 'Dinas Luar' ? (
+          ) : effectiveTodayLog.status === 'Izin' || effectiveTodayLog.status === 'Sakit' || effectiveTodayLog.status === 'Dinas Luar' ? (
             (() => {
-              const parsedKet = parseAbsenceKeterangan(todayLog.keterangan);
+              const parsedKet = parseAbsenceKeterangan(effectiveTodayLog.keterangan);
               const waMsg = buildAbsenceWaMessage({
-                status: todayLog.status,
-                reason: parsedKet.reason || todayLog.keterangan || '-',
+                status: effectiveTodayLog.status,
+                reason: parsedKet.reason || effectiveTodayLog.keterangan || '-',
                 task: parsedKet.task,
-                jadwalText: todayLog.mapelHariIni && todayLog.mapelHariIni !== '-' ? todayLog.mapelHariIni : todayScheduleSummaryText
+                jadwalText: kegiatanDuty
+                  ? `${settings.kegiatanConfig?.namaKegiatan || 'Kegiatan'}: ${kegiatanDuty.detailTugas}`
+                  : todayLog?.mapelHariIni && todayLog.mapelHariIni !== '-'
+                  ? todayLog.mapelHariIni
+                  : todayScheduleSummaryText
               });
               return (
                 <div className="bg-sky-50 border-2 border-sky-500 rounded-3xl p-5 text-center shadow-md space-y-3">
@@ -1670,7 +1837,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                   </div>
                   <div>
                     <h3 className="text-base font-black text-sky-900">
-                      Status Hari Ini: {todayLog.status}
+                      Status Hari Ini: {effectiveTodayLog.status}
                     </h3>
                     <p className="text-xs text-sky-950 font-bold mt-0.5">{teacher?.nama}</p>
                   </div>
@@ -1745,25 +1912,25 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                 </span>
                 <span className="text-xs text-slate-500">&bull;</span>
                 <span className="text-xs text-emerald-800 font-bold">
-                  Jam {todayLog.jamDatang} WIB
+                  Jam {effectiveTodayLog.jamDatang} WIB
                 </span>
                 <span
                   className={`text-[11px] px-2.5 py-0.5 rounded-full font-black ${
-                    todayLog.status === 'Tepat Waktu'
+                    effectiveTodayLog.status === 'Tepat Waktu'
                       ? 'bg-emerald-200 text-emerald-900'
                       : 'bg-amber-200 text-amber-900'
                   }`}
                 >
-                  {todayLog.status}
+                  {effectiveTodayLog.status}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
                 Batas Presensi Anda: <strong>{effectiveTodayThreshold} WIB</strong>
-                {expectedEval?.peran ? ` (${expectedEval.peran})` : ''}
+                {kegiatanDuty ? ` (${kegiatanDuty.peranKegiatan})` : expectedEval?.peran ? ` (${expectedEval.peran})` : ''}
               </p>
 
               {/* Auto Correction Button if previously misflagged as Terlambat */}
-              {isStatusMismatched && (
+              {isStatusMismatched && todayLog && (
                 <div className="mt-3 p-3 bg-amber-50 border border-amber-300 rounded-2xl text-left">
                   <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -2005,7 +2172,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                 </div>
                 <div className="flex justify-between font-bold">
                   <span className="text-slate-500">Batas Tepat Waktu:</span>
-                  <span className="text-slate-700 font-mono">{activeThreshold} WIB</span>
+                  <span className="text-slate-700 font-mono">{kegiatanDuty ? kegiatanDuty.batasHadir : activeThreshold} WIB</span>
                 </div>
                 <div className="flex justify-between font-bold pt-1 border-t border-slate-200/60">
                   <span className="text-slate-500">Status Kehadiran:</span>

@@ -6,7 +6,10 @@ import {
   StatusPresensi,
   HariSekolah,
   JadwalSlot,
-  DataCutiRecord
+  DataCutiRecord,
+  KegiatanPanitiaItem,
+  KegiatanPengawasSlot,
+  KegiatanLogRecord
 } from '../types';
 import {
   findTeacherByQrCode,
@@ -20,6 +23,15 @@ import { evaluateStatus24h } from '../utils/timeUtils';
 import { evaluateTeacherAttendanceStatus } from '../utils/scheduleTimeEvaluator';
 import { buildMapelString, isJadwalTidakDitemukan } from '../utils/jadwalEngine';
 import { buildEffectiveAttendanceRoster, findActiveCutiForTeacher, formatSubstituteAttendanceNote } from '../utils/cutiUtils';
+import {
+  buildKegiatanAttendanceRoster,
+  evaluateKegiatanArrivalStatus,
+  findKegiatanDutyForPerson,
+  getDailyKegiatanDuties,
+  isKegiatanActiveOnDate,
+  isSameKegiatanPerson,
+  normalizeKegiatanPersonKey
+} from '../utils/kegiatanUtils';
 import { QrCameraScanner } from './QrCameraScanner';
 import { QrGeneratorPrintView } from './QrGeneratorPrintView';
 import { MobileSelfPresensi } from './MobileSelfPresensi';
@@ -50,6 +62,10 @@ interface ScanPresensiViewProps {
   onSaveLog: (log: LogPresensi) => Promise<{ success: boolean; message: string; id?: string }>;
   onSaveSettings: (settings: Partial<AppSettings>) => Promise<void>;
   onOpenPinModal: () => void;
+  kegiatanPanitia?: KegiatanPanitiaItem[];
+  kegiatanJadwal?: KegiatanPengawasSlot[];
+  kegiatanLogs?: KegiatanLogRecord[];
+  onSaveKegiatanLog?: (log: KegiatanLogRecord) => Promise<{ success: boolean; syncedToSheet: boolean; message: string; id?: string }>;
 }
 
 export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
@@ -61,7 +77,11 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
   jadwalList,
   onSaveLog,
   onSaveSettings,
-  onOpenPinModal
+  onOpenPinModal,
+  kegiatanPanitia = [],
+  kegiatanJadwal = [],
+  kegiatanLogs = [],
+  onSaveKegiatanLog
 }) => {
   // Navigation between methods
   const [activeMode, setActiveMode] = useState<'hp_guru' | 'kios_piket' | 'cetak_qr' | 'pengaturan_gps'>('hp_guru');
@@ -101,18 +121,37 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
   const todayISO = formatDateISO();
   const hariIni = getHariFromDate(todayISO) as HariSekolah;
 
-  const effectiveRoster = useMemo(
-    () =>
-      buildEffectiveAttendanceRoster(
-        masterList,
-        cutiList,
-        todayISO,
-        jadwalList,
-        settings.attendanceRuleOverrides,
-        settings.hariLibur
-      ),
-    [masterList, cutiList, todayISO, jadwalList, settings]
+  const kegiatanActiveToday = useMemo(
+    () => isKegiatanActiveOnDate(todayISO, settings.kegiatanConfig, settings.hariLibur),
+    [todayISO, settings.kegiatanConfig, settings.hariLibur]
   );
+
+  const dailyKegiatanDuties = useMemo(() => {
+    if (!kegiatanActiveToday || !settings.kegiatanConfig) return [];
+    return getDailyKegiatanDuties({
+      tanggalISO: todayISO,
+      config: settings.kegiatanConfig,
+      panitiaList: kegiatanPanitia,
+      pengawasList: kegiatanJadwal,
+      masterList,
+      hariLibur: settings.hariLibur
+    });
+  }, [kegiatanActiveToday, settings.kegiatanConfig, todayISO, kegiatanPanitia, kegiatanJadwal, masterList, settings.hariLibur]);
+
+  const effectiveRoster = useMemo(() => {
+    const base = buildEffectiveAttendanceRoster(
+      masterList,
+      cutiList,
+      todayISO,
+      jadwalList,
+      settings.attendanceRuleOverrides,
+      settings.hariLibur
+    );
+    if (kegiatanActiveToday && dailyKegiatanDuties.length > 0) {
+      return buildKegiatanAttendanceRoster(base, dailyKegiatanDuties);
+    }
+    return base;
+  }, [masterList, cutiList, todayISO, jadwalList, settings, kegiatanActiveToday, dailyKegiatanDuties]);
 
   // --- EXECUTE KIOSK PIKET SCAN (METODE 2) ---
   const handleKioskScan = async (scannedCode: string) => {
@@ -145,6 +184,72 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
 
     const now = new Date();
     const jamSekarang = formatTimeHHMM(now);
+
+    const kegiatanDuty = kegiatanActiveToday
+      ? findKegiatanDutyForPerson(teacher.nama, dailyKegiatanDuties)
+      : undefined;
+
+    if (kegiatanDuty && onSaveKegiatanLog && settings.kegiatanConfig) {
+      const existingKeg = kegiatanLogs.find(
+        (l) => l.tanggal === todayISO && isSameKegiatanPerson(l.nama, kegiatanDuty.nama)
+      );
+
+      if (existingKeg) {
+        if ((existingKeg.status || '').startsWith('Alpa')) {
+          playErrorBeep();
+          setKioskLastScanned({
+            teacher,
+            time: existingKeg.jamDatang || '-',
+            status: existingKeg.status,
+            isDuplicate: true,
+            message: `Batas presensi ${kegiatanDuty.peranKegiatan} untuk ${kegiatanDuty.nama} telah ditutup otomatis (${existingKeg.status}).`
+          });
+          setKioskStatusMessage(`⛔ Batas Ditutup (${existingKeg.status}): ${kegiatanDuty.nama}`);
+          return;
+        }
+        playSuccessChime();
+        setKioskLastScanned({
+          teacher,
+          time: existingKeg.jamDatang,
+          status: existingKeg.status,
+          isDuplicate: true,
+          message: `${kegiatanDuty.nama} (${kegiatanDuty.peranKegiatan}) sudah presensi kegiatan pada pukul ${existingKeg.jamDatang} WIB.`
+        });
+        setKioskStatusMessage(`ℹ️ Sudah Absen Kegiatan: ${kegiatanDuty.nama} (${existingKeg.jamDatang} WIB)`);
+        return;
+      }
+
+      const kegEval = evaluateKegiatanArrivalStatus(jamSekarang, kegiatanDuty.batasHadir);
+      const slug = normalizeKegiatanPersonKey(kegiatanDuty.nama).replace(/[^a-z0-9]+/g, '-').slice(0, 24);
+      const kegLog: KegiatanLogRecord = {
+        id: `KEG-${todayISO}-${slug}`,
+        timestamp: now.toISOString(),
+        kegiatanId: settings.kegiatanConfig.id,
+        namaKegiatan: settings.kegiatanConfig.namaKegiatan,
+        tanggal: todayISO,
+        hari: hariIni,
+        nama: kegiatanDuty.nama,
+        peranKegiatan: kegiatanDuty.peranKegiatan,
+        detailTugas: kegiatanDuty.detailTugas,
+        jamDatang: jamSekarang,
+        batasHadir: kegiatanDuty.batasHadir,
+        status: kegEval.status,
+        keterangan: `${kegEval.keterangan} [Scan Kios Piket]`,
+        metodePresensi: 'QR Kios Piket'
+      };
+
+      playSuccessChime();
+      setKioskLastScanned({
+        teacher,
+        time: jamSekarang,
+        status: kegEval.status,
+        isDuplicate: false,
+        message: `Presensi ${kegiatanDuty.peranKegiatan} (${settings.kegiatanConfig.namaKegiatan}) dicatat untuk ${kegiatanDuty.nama} (Batas ${kegiatanDuty.batasHadir} WIB).`
+      });
+      setKioskStatusMessage(`✅ Berhasil (${kegiatanDuty.peranKegiatan}): ${kegiatanDuty.nama} (${jamSekarang} WIB)`);
+      await onSaveKegiatanLog(kegLog);
+      return;
+    }
 
     if (alreadyScanned) {
       if ((alreadyScanned.status || '').startsWith('Alpa')) {
@@ -374,6 +479,10 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
           onSaveSettings={onSaveSettings}
           onOpenGpsSettings={() => setActiveMode('pengaturan_gps')}
           jadwalList={jadwalList}
+          kegiatanActiveToday={kegiatanActiveToday}
+          dailyKegiatanDuties={dailyKegiatanDuties}
+          kegiatanLogs={kegiatanLogs}
+          onSaveKegiatanLog={onSaveKegiatanLog}
         />
       )}
 
@@ -513,52 +622,74 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                   <CalendarCheck className="w-4 h-4 text-[#2F5597]" />
-                  <span>Daftar Hadir Hari Ini ({hariIni})</span>
+                  <span>
+                    {kegiatanActiveToday
+                      ? `Hadir Kegiatan Hari Ini (${hariIni})`
+                      : `Daftar Hadir Hari Ini (${hariIni})`}
+                  </span>
                 </h4>
                 <span className="text-[11px] font-extrabold px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full">
-                  {existingLogs.filter(l => l.tanggal === todayISO).length} Guru
+                  {kegiatanActiveToday
+                    ? `${kegiatanLogs.filter(l => l.tanggal === todayISO).length} Petugas`
+                    : `${existingLogs.filter(l => l.tanggal === todayISO).length} Guru`}
                 </span>
               </div>
 
               <div className="max-h-60 overflow-y-auto space-y-2 scrollbar-thin">
-                {existingLogs.filter(l => l.tanggal === todayISO).length === 0 ? (
-                  <p className="text-xs text-slate-400 text-center py-4">Belum ada guru yang presensi hari ini.</p>
+                {(kegiatanActiveToday
+                  ? kegiatanLogs.filter(l => l.tanggal === todayISO)
+                  : existingLogs.filter(l => l.tanggal === todayISO)
+                ).length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-4">
+                    {kegiatanActiveToday
+                      ? 'Belum ada Panitia/Pengawas yang presensi hari ini.'
+                      : 'Belum ada guru yang presensi hari ini.'}
+                  </p>
                 ) : (
-                  existingLogs
-                    .filter(l => l.tanggal === todayISO)
-                    .map((log) => (
-                      <div
-                        key={log.id}
-                        className="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
-                      >
-                        <div className="min-w-0 pr-2">
-                          <p className="font-bold text-slate-800 truncate">{log.nama}</p>
-                          <p className="text-[10px] text-slate-500 truncate">{log.jabatan}</p>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <span className="font-bold text-slate-700 block text-[11px]">
-                            {log.jamDatang && log.jamDatang !== '-' ? `${log.jamDatang} WIB` : '-'}
-                          </span>
-                          <span
-                            className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded ${
-                              log.status === 'Tepat Waktu'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : log.status === 'Cuti'
-                                ? 'bg-teal-100 text-teal-800'
-                                : log.status === 'Izin' || log.status === 'Dinas Luar'
-                                ? 'bg-sky-100 text-sky-800'
-                                : log.status === 'Sakit'
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : log.status.includes('Alpa')
-                                ? 'bg-rose-100 text-rose-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {log.status}
-                          </span>
-                        </div>
+                  (kegiatanActiveToday
+                    ? kegiatanLogs
+                        .filter(l => l.tanggal === todayISO)
+                        .map((k) => ({
+                          id: k.id,
+                          nama: k.nama,
+                          jabatan: `${k.peranKegiatan} • Batas ${k.batasHadir} WIB`,
+                          jamDatang: k.jamDatang,
+                          status: k.status
+                        }))
+                    : existingLogs.filter(l => l.tanggal === todayISO)
+                  ).map((log) => (
+                    <div
+                      key={log.id}
+                      className="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200 text-xs"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="font-bold text-slate-800 truncate">{log.nama}</p>
+                        <p className="text-[10px] text-slate-500 truncate">{log.jabatan}</p>
                       </div>
-                    ))
+                      <div className="text-right shrink-0">
+                        <span className="font-bold text-slate-700 block text-[11px]">
+                          {log.jamDatang && log.jamDatang !== '-' ? `${log.jamDatang} WIB` : '-'}
+                        </span>
+                        <span
+                          className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded ${
+                            log.status === 'Tepat Waktu'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : log.status === 'Cuti'
+                              ? 'bg-teal-100 text-teal-800'
+                              : log.status === 'Izin' || log.status === 'Dinas Luar'
+                              ? 'bg-sky-100 text-sky-800'
+                              : log.status === 'Sakit'
+                              ? 'bg-indigo-100 text-indigo-800'
+                              : log.status.includes('Alpa')
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {log.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             </div>

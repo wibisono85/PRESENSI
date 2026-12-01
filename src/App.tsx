@@ -4,7 +4,19 @@
  */
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { MasterGuruStaf, LogPresensi, AppSettings, ActiveTab, JadwalSlot, UserRole, DataCutiRecord, DataSpRecord } from './types';
+import {
+  MasterGuruStaf,
+  LogPresensi,
+  AppSettings,
+  ActiveTab,
+  JadwalSlot,
+  UserRole,
+  DataCutiRecord,
+  DataSpRecord,
+  KegiatanPanitiaItem,
+  KegiatanPengawasSlot,
+  KegiatanLogRecord
+} from './types';
 import {
   getStoredSettings,
   saveStoredSettings,
@@ -16,6 +28,10 @@ import {
   hasRemoteCutiSheetSupport,
   getLocalSpData,
   hasRemoteSpSheetSupport,
+  getLocalKegiatanPanitia,
+  getLocalKegiatanJadwal,
+  getLocalKegiatanLogs,
+  hasRemoteKegiatanSheetSupport,
   fetchRemoteData,
   postSaveSettings,
   postNewLog,
@@ -28,14 +44,27 @@ import {
   syncCutiRecordsRemote,
   postSaveSp,
   deleteSpRemote,
+  postSaveKegiatanPanitia,
+  postSaveKegiatanJadwal,
+  postSaveKegiatanLog,
+  postBatchSaveKegiatanLogs,
+  deleteKegiatanLogRemote,
   WaGatewayStatus,
   sendWaReminderRemote
 } from './utils/googleAppsScript';
 import { getLocalJadwal } from './utils/jadwalEngine';
-import { formatDateISO, formatLongDateIndonesian } from './utils/dateUtils';
+import { formatDateISO, formatLongDateIndonesian, isSchoolHolidayDate } from './utils/dateUtils';
 import { addCalendarDaysISO, buildMissingDailyCutiLogs, enumerateSchoolDatesInRange, isCutiRecordActiveOnDate } from './utils/cutiUtils';
 import { computeMissingAutoAlpaLogs } from './utils/autoAlpaUtils';
-import { isTeacherWajibHadir } from './utils/scheduleTimeEvaluator';
+import { determineTeacherPeran, isTeacherWajibHadir } from './utils/scheduleTimeEvaluator';
+import { DEFAULT_ASAS_CONFIG } from './data/officialAsasData';
+import {
+  computeMissingKegiatanAutoAlpaLogs,
+  getDailyKegiatanDuties,
+  isKegiatanActiveOnDate,
+  isSameKegiatanPerson,
+  normalizeKegiatanPersonKey
+} from './utils/kegiatanUtils';
 
 import { Header } from './components/Header';
 import { ScanPresensiView } from './components/ScanPresensiView';
@@ -48,6 +77,7 @@ import { AppsScriptSetup } from './components/AppsScriptSetup';
 import { MasterDataModal } from './components/MasterDataModal';
 import { JadwalPelajaranView } from './components/JadwalPelajaranView';
 import { PembinaanSpView } from './components/PembinaanSpView';
+import { KegiatanUjianView } from './components/KegiatanUjianView';
 import { DiagnostikKoneksi } from './components/DiagnostikKoneksi';
 import { AdminPinModal } from './components/AdminPinModal';
 
@@ -70,6 +100,10 @@ export default function App() {
   const [hasRemoteCutiSheet, setHasRemoteCutiSheet] = useState<boolean>(hasRemoteCutiSheetSupport());
   const [spList, setSpList] = useState<DataSpRecord[]>(getLocalSpData());
   const [hasRemoteSpSheet, setHasRemoteSpSheet] = useState<boolean>(hasRemoteSpSheetSupport());
+  const [kegiatanPanitia, setKegiatanPanitia] = useState<KegiatanPanitiaItem[]>(getLocalKegiatanPanitia());
+  const [kegiatanJadwal, setKegiatanJadwal] = useState<KegiatanPengawasSlot[]>(getLocalKegiatanJadwal());
+  const [kegiatanLogs, setKegiatanLogs] = useState<KegiatanLogRecord[]>(getLocalKegiatanLogs());
+  const [hasRemoteKegiatanSheet, setHasRemoteKegiatanSheet] = useState<boolean>(hasRemoteKegiatanSheetSupport());
   const [jadwalList, setJadwalList] = useState<JadwalSlot[]>(getLocalJadwal());
   const [waGatewayStatus, setWaGatewayStatus] = useState<WaGatewayStatus | undefined>(undefined);
 
@@ -89,10 +123,24 @@ export default function App() {
       cuti: DataCutiRecord[];
       effectiveSettings: AppSettings;
       jadwal?: JadwalSlot[];
+      panitia?: KegiatanPanitiaItem[];
+      pengawas?: KegiatanPengawasSlot[];
+      currentKegiatanLogs?: KegiatanLogRecord[];
       targetDates?: string[];
       bypassTodayTimeCheck?: boolean;
     }) => {
-      const { master, currentLogs, cuti, effectiveSettings, jadwal, targetDates, bypassTodayTimeCheck } = params;
+      const {
+        master,
+        currentLogs,
+        cuti,
+        effectiveSettings,
+        jadwal,
+        panitia,
+        pengawas,
+        currentKegiatanLogs,
+        targetDates,
+        bypassTodayTimeCheck
+      } = params;
       if (effectiveSettings.autoAlpaEnabled === false) {
         return { success: true, inserted: 0, skipped: 0, message: 'Fitur Auto-Alpa otomatis sedang dinonaktifkan di Pengaturan.' };
       }
@@ -110,12 +158,52 @@ export default function App() {
           targetDates,
           bypassTodayTimeCheck
         });
-        if (missing.length === 0) {
-          return { success: true, inserted: 0, skipped: 0, message: 'Semua guru/staf wajib hadir yang melewati batas waktu sudah tercatat.' };
+
+        const activeKegiatanConfig = effectiveSettings.kegiatanConfig || DEFAULT_ASAS_CONFIG;
+        const missingKegiatan = computeMissingKegiatanAutoAlpaLogs({
+          config: activeKegiatanConfig,
+          panitiaList: panitia || getLocalKegiatanPanitia(),
+          pengawasList: pengawas || getLocalKegiatanJadwal(),
+          masterList: master,
+          existingKegiatanLogs: currentKegiatanLogs || getLocalKegiatanLogs(),
+          cutiList: cuti,
+          settings: effectiveSettings,
+          targetDates,
+          bypassTodayTimeCheck
+        });
+
+        if (missing.length === 0 && missingKegiatan.length === 0) {
+          return { success: true, inserted: 0, skipped: 0, message: 'Semua guru/staf & petugas kegiatan yang melewati batas waktu sudah tercatat.' };
         }
-        const res = await postBatchAutoAlpa(effectiveSettings.webAppUrl, missing);
-        setLogs(getLocalLogs());
-        return res;
+
+        let totalInserted = 0;
+        let totalSkipped = 0;
+        const messages: string[] = [];
+        let overallSuccess = true;
+
+        if (missing.length > 0) {
+          const res = await postBatchAutoAlpa(effectiveSettings.webAppUrl, missing);
+          setLogs(getLocalLogs());
+          overallSuccess = overallSuccess && res.success;
+          totalInserted += res.inserted;
+          totalSkipped += res.skipped;
+          if (res.message) messages.push(res.message);
+        }
+
+        if (missingKegiatan.length > 0) {
+          const kegRes = await postBatchSaveKegiatanLogs(effectiveSettings.webAppUrl, missingKegiatan, true);
+          setKegiatanLogs(getLocalKegiatanLogs());
+          overallSuccess = overallSuccess && kegRes.success;
+          totalInserted += kegRes.inserted;
+          if (kegRes.message) messages.push(`Kegiatan: ${kegRes.inserted} Auto-Alpa dicatat.`);
+        }
+
+        return {
+          success: overallSuccess,
+          inserted: totalInserted,
+          skipped: totalSkipped,
+          message: messages.join(' ') || `${totalInserted} catatan Auto-Alpa ditambahkan.`
+        };
       } finally {
         isRunningAutoAlpaRef.current = false;
       }
@@ -142,6 +230,21 @@ export default function App() {
     if (res.hasRemoteSpSheet !== undefined) {
       setHasRemoteSpSheet(res.hasRemoteSpSheet);
     }
+    const nextPanitia = res.kegiatanPanitia || kegiatanPanitia;
+    if (res.kegiatanPanitia) {
+      setKegiatanPanitia(res.kegiatanPanitia);
+    }
+    const nextPengawas = res.kegiatanJadwal || kegiatanJadwal;
+    if (res.kegiatanJadwal) {
+      setKegiatanJadwal(res.kegiatanJadwal);
+    }
+    const nextKegiatanLogs = res.kegiatanLogs || kegiatanLogs;
+    if (res.kegiatanLogs) {
+      setKegiatanLogs(res.kegiatanLogs);
+    }
+    if (res.hasRemoteKegiatanSheet !== undefined) {
+      setHasRemoteKegiatanSheet(res.hasRemoteKegiatanSheet);
+    }
     const nextJadwal = res.jadwal || jadwalList;
     if (res.jadwal) {
       setJadwalList(res.jadwal);
@@ -164,7 +267,10 @@ export default function App() {
         currentLogs: res.logs,
         cuti: nextCuti,
         effectiveSettings: mergedSettings,
-        jadwal: nextJadwal
+        jadwal: nextJadwal,
+        panitia: nextPanitia,
+        pengawas: nextPengawas,
+        currentKegiatanLogs: nextKegiatanLogs
       });
     }
   }, [runAutoAlpaSync]);
@@ -182,11 +288,14 @@ export default function App() {
         currentLogs: logs,
         cuti: cutiList,
         effectiveSettings: settings,
-        jadwal: jadwalList
+        jadwal: jadwalList,
+        panitia: kegiatanPanitia,
+        pengawas: kegiatanJadwal,
+        currentKegiatanLogs: kegiatanLogs
       });
     }, 5 * 60 * 1000);
     return () => clearInterval(timer);
-  }, [masterList, logs, cutiList, settings, jadwalList, runAutoAlpaSync]);
+  }, [masterList, logs, cutiList, settings, jadwalList, kegiatanPanitia, kegiatanJadwal, kegiatanLogs, runAutoAlpaSync]);
 
   // Safeguard: Lock unauthorized users strictly to the mobile scan / attendance view
   useEffect(() => {
@@ -196,7 +305,8 @@ export default function App() {
       userRole === 'kurikulum' &&
       activeTab !== 'scan_qr' &&
       activeTab !== 'jadwal' &&
-      activeTab !== 'sp_pembinaan'
+      activeTab !== 'sp_pembinaan' &&
+      activeTab !== 'kegiatan'
     ) {
       setActiveTab('jadwal');
     }
@@ -466,9 +576,126 @@ export default function App() {
     saveLocalMasterData(normalized);
   };
 
+  // Handlers for Kegiatan / Ujian (Panitia, Jadwal Pengawas, Log Presensi Kegiatan)
+  const handleSaveKegiatanPanitia = async (records: KegiatanPanitiaItem[]) => {
+    const res = await postSaveKegiatanPanitia(settings.webAppUrl, records);
+    setKegiatanPanitia(getLocalKegiatanPanitia());
+    if (res.syncedToSheet) {
+      setHasRemoteKegiatanSheet(true);
+    }
+    return res;
+  };
+
+  const handleSaveKegiatanJadwal = async (records: KegiatanPengawasSlot[]) => {
+    const res = await postSaveKegiatanJadwal(settings.webAppUrl, records);
+    setKegiatanJadwal(getLocalKegiatanJadwal());
+    if (res.syncedToSheet) {
+      setHasRemoteKegiatanSheet(true);
+    }
+    return res;
+  };
+
+  const handleSaveKegiatanLog = async (record: KegiatanLogRecord) => {
+    const res = await postSaveKegiatanLog(settings.webAppUrl, record);
+    setKegiatanLogs(getLocalKegiatanLogs());
+    if (res.syncedToSheet) {
+      setHasRemoteKegiatanSheet(true);
+    }
+    return res;
+  };
+
+  const handleBatchSaveKegiatanLogs = async (records: KegiatanLogRecord[]) => {
+    const res = await postBatchSaveKegiatanLogs(settings.webAppUrl, records, false);
+    setKegiatanLogs(getLocalKegiatanLogs());
+    if (res.syncedToSheet) {
+      setHasRemoteKegiatanSheet(true);
+    }
+    return res;
+  };
+
+  const handleDeleteKegiatanLog = async (id: string) => {
+    const res = await deleteKegiatanLogRemote(settings.webAppUrl, id);
+    setKegiatanLogs(getLocalKegiatanLogs());
+    return res;
+  };
+
+  const handleRunKegiatanAutoAlpa = async (targetDate: string, bypassTimeCheck: boolean = false) => {
+    const activeKegiatanConfig = settings.kegiatanConfig || DEFAULT_ASAS_CONFIG;
+    const missing = computeMissingKegiatanAutoAlpaLogs({
+      config: activeKegiatanConfig,
+      panitiaList: kegiatanPanitia,
+      pengawasList: kegiatanJadwal,
+      masterList,
+      existingKegiatanLogs: kegiatanLogs,
+      cutiList,
+      settings,
+      targetDates: [targetDate],
+      bypassTodayTimeCheck: bypassTimeCheck
+    });
+    if (missing.length === 0) {
+      return {
+        success: true,
+        inserted: 0,
+        message: 'Tidak ada petugas Panitia/Pengawas yang melewati batas Auto-Alpa pada tanggal ini.'
+      };
+    }
+    const res = await postBatchSaveKegiatanLogs(settings.webAppUrl, missing, true);
+    setKegiatanLogs(getLocalKegiatanLogs());
+    return {
+      success: res.success,
+      inserted: res.inserted,
+      message: `${res.inserted} petugas tercatat Alpa otomatis (${res.syncedToSheet ? 'tersinkron ke Sheets' : 'tersimpan lokal'}).`
+    };
+  };
+
+  const activeKegiatanConfig = useMemo(() => {
+    return settings.kegiatanConfig || DEFAULT_ASAS_CONFIG;
+  }, [settings.kegiatanConfig]);
+
+  const kegiatanActiveToday = useMemo(() => {
+    return isKegiatanActiveOnDate(formatDateISO(), activeKegiatanConfig, settings.hariLibur);
+  }, [activeKegiatanConfig, settings.hariLibur]);
+
   // Calculate unmarked count for today
   const unmarkedTodayCount = useMemo(() => {
     const todayISO = formatDateISO();
+    if (isSchoolHolidayDate(todayISO, settings.hariLibur)) return 0;
+
+    if (kegiatanActiveToday) {
+      const duties = getDailyKegiatanDuties({
+        tanggalISO: todayISO,
+        config: activeKegiatanConfig,
+        panitiaList: kegiatanPanitia,
+        pengawasList: kegiatanJadwal,
+        masterList,
+        hariLibur: settings.hariLibur
+      });
+      const recordedKegKeys = new Set(
+        kegiatanLogs.filter((l) => l.tanggal === todayISO).map((l) => normalizeKegiatanPersonKey(l.nama))
+      );
+      const activeCuti = cutiList.filter((c) => isCutiRecordActiveOnDate(c, todayISO));
+      const belumDuties = duties.filter((d) => {
+        if (recordedKegKeys.has(d.personKey)) return false;
+        if (activeCuti.some((c) => isSameKegiatanPerson(c.nama, d.nama))) return false;
+        return true;
+      });
+      if (activeKegiatanConfig.modeRegulerSelamaKegiatan !== 'paralel_staf_tetap') {
+        return belumDuties.length;
+      }
+      const dutyNames = new Set(duties.map((d) => d.personKey));
+      const recordedNamesToday = new Set(
+        logs.filter((l) => l.tanggal === todayISO).map((l) => l.nama.trim().toLowerCase())
+      );
+      const extraStafCount = masterList.filter((m) => {
+        const key = normalizeKegiatanPersonKey(m.nama);
+        if (dutyNames.has(key)) return false;
+        if (recordedNamesToday.has(m.nama.trim().toLowerCase())) return false;
+        if (activeCuti.some((c) => isSameKegiatanPerson(c.nama, m.nama))) return false;
+        return determineTeacherPeran(m, jadwalList, undefined, settings.attendanceRuleOverrides) !== 'Guru';
+      }).length;
+      return belumDuties.length + extraStafCount;
+    }
+
     const recordedNamesToday = new Set(
       logs.filter((l) => l.tanggal === todayISO).map((l) => l.nama.trim().toLowerCase())
     );
@@ -479,7 +706,7 @@ export default function App() {
       const n = m.nama.trim().toLowerCase();
       return !recordedNamesToday.has(n) && !activeCutiNamesToday.has(n);
     }).length;
-  }, [masterList, logs, cutiList]);
+  }, [masterList, logs, cutiList, settings, jadwalList, kegiatanActiveToday, activeKegiatanConfig, kegiatanPanitia, kegiatanJadwal, kegiatanLogs]);
 
   const handleSelectTeacherFromBelum = (nama: string, mode: 'quick' | 'manual' | 'cuti' = 'quick') => {
     setPreselectedTeacher(nama);
@@ -518,6 +745,7 @@ export default function App() {
         unmarkedCount={unmarkedTodayCount}
         isAdmin={isAdmin}
         userRole={userRole}
+        kegiatanActive={kegiatanActiveToday}
         onOpenPinModal={() => setIsPinModalOpen(true)}
         onLogoutAdmin={() => {
           setUserRole('none');
@@ -554,7 +782,11 @@ export default function App() {
             settings={settings}
             isAdmin={isAdmin}
             jadwalList={jadwalList}
+            kegiatanPanitia={kegiatanPanitia}
+            kegiatanJadwal={kegiatanJadwal}
+            kegiatanLogs={kegiatanLogs}
             onSaveLog={handleSaveLog}
+            onSaveKegiatanLog={handleSaveKegiatanLog}
             onSaveSettings={handleSaveSettings}
             onOpenPinModal={() => setIsPinModalOpen(true)}
           />
@@ -643,6 +875,9 @@ export default function App() {
                 cuti: cutiList,
                 effectiveSettings: settings,
                 jadwal: jadwalList,
+                panitia: kegiatanPanitia,
+                pengawas: kegiatanJadwal,
+                currentKegiatanLogs: kegiatanLogs,
                 targetDates: [targetDate],
                 bypassTodayTimeCheck: bypassTime
               })
@@ -651,6 +886,10 @@ export default function App() {
             waGatewayStatus={waGatewayStatus}
             settings={settings}
             jadwalList={jadwalList}
+            kegiatanPanitia={kegiatanPanitia}
+            kegiatanJadwal={kegiatanJadwal}
+            kegiatanLogs={kegiatanLogs}
+            onNavigateToKegiatan={() => setActiveTab('kegiatan')}
           />
         )}
 
@@ -689,6 +928,32 @@ export default function App() {
             webAppUrl={settings.webAppUrl}
             onSaveSp={handleSaveSp}
             onDeleteSp={handleDeleteSp}
+            onNavigateToSetup={() => setActiveTab('setup')}
+          />
+        )}
+
+        {/* Tab: Kegiatan / Ujian (Panitia & Pengawas ASAS/ATS) */}
+        {activeTab === 'kegiatan' && (isAdmin || isKurikulum) && (
+          <KegiatanUjianView
+            config={activeKegiatanConfig}
+            panitiaList={kegiatanPanitia}
+            pengawasList={kegiatanJadwal}
+            kegiatanLogs={kegiatanLogs}
+            masterList={masterList}
+            cutiList={cutiList}
+            settings={settings}
+            hasRemoteKegiatanSheet={hasRemoteKegiatanSheet}
+            isAdmin={isAdmin}
+            waGatewayStatus={waGatewayStatus}
+            onSaveSettings={handleSaveSettings}
+            onSavePanitia={handleSaveKegiatanPanitia}
+            onSaveJadwal={handleSaveKegiatanJadwal}
+            onSaveLog={handleSaveKegiatanLog}
+            onBatchSaveLogs={handleBatchSaveKegiatanLogs}
+            onDeleteLog={handleDeleteKegiatanLog}
+            onRunKegiatanAutoAlpa={handleRunKegiatanAutoAlpa}
+            onSendWaReminder={(customMessage) => handleSendWaReminder(customMessage, true)}
+            onRefreshData={() => loadData(settings.webAppUrl)}
             onNavigateToSetup={() => setActiveTab('setup')}
           />
         )}

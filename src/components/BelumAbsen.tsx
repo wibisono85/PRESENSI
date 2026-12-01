@@ -1,12 +1,15 @@
 import React, { useState, useMemo } from 'react';
-import { MasterGuruStaf, LogPresensi, AppSettings, JadwalSlot, DataCutiRecord } from '../types';
+import { MasterGuruStaf, LogPresensi, AppSettings, JadwalSlot, DataCutiRecord, KegiatanPanitiaItem, KegiatanPengawasSlot, KegiatanLogRecord } from '../types';
 import { formatDateISO, getHariFromDate, formatLongDateIndonesian, isJumat, isSchoolHolidayDate } from '../utils/dateUtils';
+import { minutesToTime, timeToMinutes } from '../utils/timeUtils';
 import { evaluateTeacherScheduleForDay, isTeacherWajibHadir, determineTeacherPeran, getDefaultAlpaStatus } from '../utils/scheduleTimeEvaluator';
 import { computeTeacherAutoAlpaDeadline } from '../utils/autoAlpaUtils';
 import { buildEffectiveAttendanceRoster, isCutiRecordActiveOnDate } from '../utils/cutiUtils';
 import { DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, getStoredSettings } from '../utils/googleAppsScript';
 import { buildBelumAbsenWaMessage, computeBelumAbsenWaSummary } from '../utils/waReminderUtils';
-import { UserX, Search, UserCheck, ArrowRight, AlertTriangle, BookOpen, Briefcase, CalendarRange, Clock, Zap, Users, MessageSquare, Send, Copy, ExternalLink, BellRing, ChevronDown, ChevronUp } from 'lucide-react';
+import { DEFAULT_ASAS_CONFIG, OFFICIAL_ASAS_PANITIA, OFFICIAL_ASAS_PENGAWAS } from '../data/officialAsasData';
+import { buildKegiatanBelumAbsenWaMessage, computeKegiatanBelumAbsenSummary, getDailyKegiatanDuties, isKegiatanActiveOnDate } from '../utils/kegiatanUtils';
+import { UserX, Search, UserCheck, ArrowRight, AlertTriangle, BookOpen, Briefcase, CalendarRange, ClipboardList, Clock, Zap, Users, MessageSquare, Send, Copy, ExternalLink, BellRing, ChevronDown, ChevronUp } from 'lucide-react';
 
 interface BelumAbsenProps {
   masterList: MasterGuruStaf[];
@@ -24,6 +27,10 @@ interface BelumAbsenProps {
   waGatewayStatus?: WaGatewayStatus;
   settings?: AppSettings;
   jadwalList?: JadwalSlot[];
+  kegiatanPanitia?: KegiatanPanitiaItem[];
+  kegiatanJadwal?: KegiatanPengawasSlot[];
+  kegiatanLogs?: KegiatanLogRecord[];
+  onNavigateToKegiatan?: () => void;
 }
 
 export const BelumAbsen: React.FC<BelumAbsenProps> = ({
@@ -36,7 +43,11 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
   onSendWaReminder,
   waGatewayStatus,
   settings,
-  jadwalList
+  jadwalList,
+  kegiatanPanitia = OFFICIAL_ASAS_PANITIA,
+  kegiatanJadwal = OFFICIAL_ASAS_PENGAWAS,
+  kegiatanLogs = [],
+  onNavigateToKegiatan
 }) => {
   const [selectedTanggal, setSelectedTanggal] = useState<string>(formatDateISO());
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -56,6 +67,40 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
     return settings || getStoredSettings();
   }, [settings]);
 
+  const effectiveKegiatanConfig = useMemo(() => {
+    return effectiveSettings.kegiatanConfig || DEFAULT_ASAS_CONFIG;
+  }, [effectiveSettings.kegiatanConfig]);
+
+  const kegiatanActiveOnDate = useMemo(() => {
+    return isKegiatanActiveOnDate(selectedTanggal, effectiveKegiatanConfig, effectiveSettings.hariLibur);
+  }, [selectedTanggal, effectiveKegiatanConfig, effectiveSettings.hariLibur]);
+
+  const dailyKegiatanDuties = useMemo(() => {
+    if (!kegiatanActiveOnDate) return [];
+    return getDailyKegiatanDuties({
+      tanggalISO: selectedTanggal,
+      config: effectiveKegiatanConfig,
+      panitiaList: kegiatanPanitia,
+      pengawasList: kegiatanJadwal,
+      masterList,
+      hariLibur: effectiveSettings.hariLibur
+    });
+  }, [kegiatanActiveOnDate, selectedTanggal, effectiveKegiatanConfig, kegiatanPanitia, kegiatanJadwal, masterList, effectiveSettings.hariLibur]);
+
+  const kegiatanSummary = useMemo(() => {
+    if (!kegiatanActiveOnDate) return null;
+    return computeKegiatanBelumAbsenSummary({
+      tanggalISO: selectedTanggal,
+      config: effectiveKegiatanConfig,
+      panitiaList: kegiatanPanitia,
+      pengawasList: kegiatanJadwal,
+      masterList,
+      kegiatanLogs,
+      cutiList,
+      hariLibur: effectiveSettings.hariLibur
+    });
+  }, [kegiatanActiveOnDate, selectedTanggal, effectiveKegiatanConfig, kegiatanPanitia, kegiatanJadwal, masterList, kegiatanLogs, cutiList, effectiveSettings.hariLibur]);
+
   const waGroupUrl = effectiveSettings.whatsappGroupUrl || DEFAULT_WHATSAPP_GROUP_URL;
 
   const waSummary = useMemo(() => {
@@ -72,12 +117,20 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
   const waReminderMessage = useMemo(() => {
     const fallbackAppUrl =
       typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+    const appPublicUrl = effectiveSettings.waAppPublicUrl || fallbackAppUrl;
+    if (kegiatanActiveOnDate && kegiatanSummary) {
+      return buildKegiatanBelumAbsenWaMessage({
+        summary: kegiatanSummary,
+        config: effectiveKegiatanConfig,
+        appPublicUrl
+      });
+    }
     return buildBelumAbsenWaMessage({
       summary: waSummary,
-      appPublicUrl: effectiveSettings.waAppPublicUrl || fallbackAppUrl,
+      appPublicUrl,
       graceMenit: effectiveSettings.autoAlpaGraceMenit ?? 90
     });
-  }, [waSummary, effectiveSettings]);
+  }, [kegiatanActiveOnDate, kegiatanSummary, effectiveKegiatanConfig, waSummary, effectiveSettings]);
 
   const handleCopyWaReminder = async () => {
     try {
@@ -154,6 +207,17 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
   // Determine who has NOT submitted attendance on selectedTanggal based on role-based rules
   const unmarkedList = useMemo(() => {
     if (isHolidayDate) return [];
+    if (
+      kegiatanActiveOnDate &&
+      effectiveKegiatanConfig.modeRegulerSelamaKegiatan !== 'paralel_staf_tetap' &&
+      !showAllUnscheduled
+    ) {
+      return [];
+    }
+
+    const dutyMasterIds = new Set(
+      dailyKegiatanDuties.map((d) => d.nama.trim().toLowerCase())
+    );
 
     const recordedNames = new Set(
       logs.filter((l) => l.tanggal === selectedTanggal).map((l) => l.nama.trim().toLowerCase())
@@ -165,12 +229,31 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
       if (recordedNames.has(norm)) return false;
       if (activeCutiNames.has(norm)) return false;
 
+      if (kegiatanActiveOnDate && effectiveKegiatanConfig.modeRegulerSelamaKegiatan === 'paralel_staf_tetap' && !showAllUnscheduled) {
+        if (dutyMasterIds.has(norm)) return false;
+        const peran = determineTeacherPeran(m, jadwalList, undefined, settings?.attendanceRuleOverrides);
+        return peran !== 'Guru';
+      }
+
       if (m.isTempSubstitute || (m.substitutingFor && m.substitutingFor.length > 0) || showAllUnscheduled) return true;
 
       // Staf, Guru BK & Ganda selalu wajib hadir; Guru hanya bila punya sesi mengajar hari itu (atau guruTanpaJadwalWajibHadir = true)
       return isTeacherWajibHadir(m, activeHari, jadwalList, settings?.guruTanpaJadwalWajibHadir, settings?.attendanceRuleOverrides);
     });
-  }, [effectiveRoster, logs, activeCutiNames, selectedTanggal, activeHari, showAllUnscheduled, jadwalList, settings, isHolidayDate]);
+  }, [effectiveRoster, logs, activeCutiNames, selectedTanggal, activeHari, showAllUnscheduled, jadwalList, settings, isHolidayDate, kegiatanActiveOnDate, effectiveKegiatanConfig, dailyKegiatanDuties]);
+
+  const filteredKegiatanBelum = useMemo(() => {
+    if (!kegiatanSummary) return [];
+    const combined = [...kegiatanSummary.panitiaBelum, ...kegiatanSummary.pengawasBelum];
+    if (!searchQuery.trim()) return combined;
+    const q = searchQuery.toLowerCase();
+    return combined.filter(
+      (d) =>
+        d.nama.toLowerCase().includes(q) ||
+        d.peranKegiatan.toLowerCase().includes(q) ||
+        d.detailTugas.toLowerCase().includes(q)
+    );
+  }, [kegiatanSummary, searchQuery]);
 
   // Filtered unmarked list
   const filteredUnmarked = useMemo(() => {
@@ -297,10 +380,39 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
                   </div>
                 )}
                 <div className="px-3 py-1.5 bg-rose-50 text-rose-700 rounded-xl border border-rose-200 text-xs font-bold text-center">
-                  {unmarkedList.length} Belum Presensi
+                  {kegiatanActiveOnDate && kegiatanSummary
+                    ? `${kegiatanSummary.totalBelum + unmarkedList.length} Belum Presensi`
+                    : `${unmarkedList.length} Belum Presensi`}
                 </div>
               </div>
             </div>
+
+            {kegiatanActiveOnDate && (
+              <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-indigo-950">
+                <div className="flex items-start gap-2">
+                  <ClipboardList className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Mode Kegiatan Aktif ({effectiveKegiatanConfig.namaKegiatan}):</strong>{' '}
+                    {effectiveKegiatanConfig.modeRegulerSelamaKegiatan === 'paralel_staf_tetap'
+                      ? 'Presensi Panitia & Pengawas aktif paralel dengan kewajiban Staf/BK.'
+                      : 'Jadwal mengajar reguler digantikan jadwal Panitia & Pengawas Kegiatan (batas hadir Panitia ' +
+                        effectiveKegiatanConfig.jamHadirPanitia +
+                        ' WIB, Pengawas ' +
+                        effectiveKegiatanConfig.jamHadirPengawas +
+                        ' WIB).'}
+                  </span>
+                </div>
+                {onNavigateToKegiatan && (
+                  <button
+                    type="button"
+                    onClick={onNavigateToKegiatan}
+                    className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg text-[11px] font-bold shrink-0 self-start sm:self-center cursor-pointer"
+                  >
+                    Buka Tab Kegiatan / Ujian
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
               <label className="flex items-center gap-2 cursor-pointer font-medium hover:text-slate-900">
@@ -310,7 +422,7 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
                   onChange={(e) => setShowAllUnscheduled(e.target.checked)}
                   className="rounded border-slate-300 text-[#2F5597] focus:ring-[#2F5597]"
                 />
-                <span>Tampilkan semua (termasuk yang tidak ada jadwal hari {activeHari})</span>
+                <span>Tampilkan semua guru/staf reguler (termasuk yang tidak ada jadwal hari {activeHari})</span>
               </label>
             </div>
           </div>
@@ -326,7 +438,9 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-xs sm:text-sm font-black text-emerald-950">
-                      Pengingat Grup WA Sekolah (Pukul {effectiveSettings.waReminderJam || '08:30'} WIB)
+                      {kegiatanActiveOnDate
+                        ? `Pengingat WA ${effectiveKegiatanConfig.namaKegiatan} (Pukul ${effectiveSettings.waReminderJam || '08:30'} WIB)`
+                        : `Pengingat Grup WA Sekolah (Pukul ${effectiveSettings.waReminderJam || '08:30'} WIB)`}
                     </h3>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
@@ -341,7 +455,17 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-emerald-900 mt-0.5 leading-relaxed">
-                    {waSummary.totalBelumAbsen > 0 ? (
+                    {kegiatanActiveOnDate && kegiatanSummary ? (
+                      kegiatanSummary.totalBelum > 0 ? (
+                        <>
+                          Terdeteksi <strong>{kegiatanSummary.totalBelum}</strong> petugas kegiatan belum presensi:{' '}
+                          <strong>{kegiatanSummary.panitiaBelum.length}</strong> Panitia &amp;{' '}
+                          <strong>{kegiatanSummary.pengawasBelum.length}</strong> Pengawas Ruang.
+                        </>
+                      ) : (
+                        <span>Semua Panitia dan Pengawas yang bertugas pada tanggal ini sudah tercatat presensi.</span>
+                      )
+                    ) : waSummary.totalBelumAbsen > 0 ? (
                       <>
                         Terdeteksi <strong>{waSummary.totalBelumAbsen}</strong> guru/staf belum presensi:{' '}
                         <strong>{waSummary.segeraAlpaList.length}</strong> prioritas sebelum batas Auto-Alpa,{' '}
@@ -527,11 +651,106 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
         </div>
       )}
 
-      {/* List of Unmarked Teachers & Staff */}
-      {unmarkedList.length === 0 ? (
+      {/* Daftar Panitia & Pengawas Kegiatan / Ujian Belum Presensi */}
+      {kegiatanActiveOnDate && kegiatanSummary && !isHolidayDate && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-black text-indigo-950 flex items-center gap-2">
+              <ClipboardList className="w-4 h-4 text-indigo-700" />
+              <span>
+                Petugas {effectiveKegiatanConfig.namaKegiatan} Belum Presensi ({kegiatanSummary.totalBelum} orang)
+              </span>
+            </h3>
+            {onNavigateToKegiatan && (
+              <button
+                type="button"
+                onClick={onNavigateToKegiatan}
+                className="text-xs font-bold text-indigo-700 hover:underline cursor-pointer"
+              >
+                Kelola &amp; Koreksi Massal &rarr;
+              </button>
+            )}
+          </div>
+
+          {kegiatanSummary.totalBelum === 0 ? (
+            <div className="bg-emerald-50 border border-emerald-200 p-6 rounded-2xl text-center space-y-1.5">
+              <UserCheck className="w-10 h-10 text-emerald-600 mx-auto" />
+              <h4 className="text-base font-bold text-emerald-900">
+                Alhamdulillah! Seluruh Panitia &amp; Pengawas Sudah Presensi
+              </h4>
+              <p className="text-xs text-emerald-700">
+                Seluruh {dailyKegiatanDuties.length} petugas terjadwal pada {formatLongDateIndonesian(selectedTanggal)} sudah tercatat.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredKegiatanBelum.map((duty) => {
+                const batasMins = timeToMinutes(duty.batasHadir) ?? 440;
+                const grace = Number(effectiveKegiatanConfig.graceMenitAutoAlpa ?? effectiveSettings.autoAlpaGraceMenit ?? 90) || 90;
+                const deadlineMins = batasMins + grace;
+                const deadlineTime = minutesToTime(deadlineMins);
+                const isPast =
+                  selectedTanggal < todayISO || (selectedTanggal === todayISO && nowMinutes > deadlineMins);
+                return (
+                  <div
+                    key={`keg-belum-${duty.personKey}`}
+                    className="bg-white rounded-2xl p-4 border border-indigo-200 shadow-sm flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="font-bold text-slate-900 text-sm sm:text-base">{duty.nama}</h4>
+                            <span className="px-2 py-0.5 rounded text-[9.5px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                              {duty.peranKegiatan}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{duty.detailTugas}</p>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                              isPast ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {isPast ? `Lewat +${grace}m` : 'Belum Absen'}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-600">
+                            Batas: {duty.batasHadir} WIB
+                          </span>
+                          <span className="text-[9.5px] text-slate-500">Tutup Auto: {deadlineTime} WIB</span>
+                        </div>
+                      </div>
+                    </div>
+                    {onNavigateToKegiatan && (
+                      <button
+                        type="button"
+                        onClick={onNavigateToKegiatan}
+                        className="w-full py-2 px-3 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <span>Input / Koreksi di Tab Kegiatan</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* List of Unmarked Teachers & Staff (Reguler) */}
+      {(kegiatanActiveOnDate &&
+        effectiveKegiatanConfig.modeRegulerSelamaKegiatan !== 'paralel_staf_tetap' &&
+        !showAllUnscheduled) ? null : unmarkedList.length === 0 ? (
         <div className="bg-emerald-50 border border-emerald-200 p-8 rounded-2xl text-center space-y-2">
           <UserCheck className="w-12 h-12 text-emerald-600 mx-auto" />
-          <h3 className="text-lg font-bold text-emerald-900">Alhamdulillah! Semua Guru & Staf Sudah Presensi</h3>
+          <h3 className="text-lg font-bold text-emerald-900">
+            {kegiatanActiveOnDate
+              ? 'Alhamdulillah! Semua Staf & Guru BK Reguler Sudah Presensi'
+              : 'Alhamdulillah! Semua Guru & Staf Sudah Presensi'}
+          </h3>
           <p className="text-xs text-emerald-700">
             Seluruh {masterList.length} guru dan staf terdaftar sudah mencatatkan kehadiran (termasuk izin/cuti) pada {formatLongDateIndonesian(selectedTanggal)}.
           </p>

@@ -14,7 +14,8 @@ import {
   ShieldCheck,
   QrCode,
   BookOpen,
-  FileSignature
+  FileSignature,
+  CalendarRange
 } from 'lucide-react';
 import { ActiveTab, UserRole } from '../types';
 
@@ -26,6 +27,7 @@ interface HeaderProps {
   unmarkedCount: number;
   isAdmin: boolean;
   userRole?: UserRole;
+  kegiatanActive?: boolean;
   onOpenPinModal: () => void;
   onLogoutAdmin: () => void;
 }
@@ -38,6 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
   unmarkedCount,
   isAdmin,
   userRole,
+  kegiatanActive = false,
   onOpenPinModal,
   onLogoutAdmin
 }) => {
@@ -221,6 +224,27 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <FileSignature className="w-4 h-4 text-rose-300" />
               <span>Pembinaan &amp; SP</span>
+            </button>
+
+            {/* Tab: Kegiatan / Ujian (ASAS, ATS, dll.) - Akses Admin & Kurikulum */}
+            <button
+              id="tab-kegiatan-ujian"
+              data-tab="kegiatan"
+              data-active={activeTab === 'kegiatan'}
+              onClick={() => setActiveTab('kegiatan')}
+              className={`flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-all ${
+                activeTab === 'kegiatan'
+                  ? 'border-yellow-400 text-yellow-300 bg-white/10 shadow-sm'
+                  : 'border-transparent text-blue-100 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <CalendarRange className="w-4 h-4 text-yellow-300" />
+              <span>Kegiatan / Ujian</span>
+              {kegiatanActive && (
+                <span className="px-1.5 py-0.5 text-[10px] font-black bg-emerald-400 text-slate-900 rounded">
+                  ASAS
+                </span>
+              )}
             </button>
 
             {/* Admin-Only Tabs: Presensi, Input, Rekap, Master, Pengaturan, Diagnostik */}
