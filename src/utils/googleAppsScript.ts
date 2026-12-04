@@ -730,8 +730,16 @@ function doPost(e) {
           var rawVal = newSettings[key];
           if (rawVal === undefined || rawVal === null) continue;
           var val = (typeof rawVal === 'object') ? JSON.stringify(rawVal) : String(rawVal);
-          // koordinat disimpan sebagai teks agar tidak rusak oleh locale Indonesia
-          if (key === 'jamMasukThreshold' || key === 'schoolLatitude' || key === 'schoolLongitude') {
+          // waktu, tanggal, dan koordinat disimpan sebagai teks agar tidak rusak oleh locale Sheets
+          if (
+            key === 'jamMasukThreshold' ||
+            key === 'autoAlpaBatasAkhirJam' ||
+            key === 'waReminderJam' ||
+            key === 'quotaTanggalMulai' ||
+            key === 'autoAlpaMulaiTanggal' ||
+            key === 'schoolLatitude' ||
+            key === 'schoolLongitude'
+          ) {
             settingsSheet.appendRow([key, "'" + val]);
           } else {
             settingsSheet.appendRow([key, val]);
@@ -1298,6 +1306,23 @@ function doPost(e) {
         payload.appPublicUrl ? String(payload.appPublicUrl) : ''
       );
       return createJsonResponse(remRes);
+    } else if (action === 'installAutoTriggers') {
+      try {
+        pasangTriggerAutoAlpaOtomatis();
+        pasangTriggerPengingatWa0830();
+        return createJsonResponse({
+          status: 'success',
+          installed: true,
+          waGatewayStatus: getWaGatewayStatus(ss),
+          message: 'Trigger otomatis Auto-Alpa & Pengingat WA 08:30 berhasil dipasang di Google Apps Script.'
+        });
+      } catch (trigErr) {
+        return createJsonResponse({
+          status: 'error',
+          installed: false,
+          message: 'Izin ScriptApp belum diberikan dari editor Apps Script. Buka Ekstensi > Apps Script, pilih fungsi pasangkanSemuaTriggerOtomatis di menu atas, lalu klik Jalankan (Run) 1 kali untuk menyetujui izin Google. Detail: ' + String(trigErr)
+        });
+      }
     }
     
     return createJsonResponse({ status: 'error', message: 'Aksi tidak dikenali.' });
@@ -1678,6 +1703,12 @@ function pasangTriggerPengingatWa0830() {
   Logger.log('Trigger otomatis cekDanKirimPengingatWa0830 (setiap 15 menit, kirim 1x/hari tepat setelah pukul 08:30 WIB) berhasil diaktifkan.');
 }
 
+function pasangkanSemuaTriggerOtomatis() {
+  pasangTriggerAutoAlpaOtomatis();
+  pasangTriggerPengingatWa0830();
+  Logger.log('Semua trigger otomatis (Auto-Alpa & Pengingat WA 08:30) berhasil diaktifkan.');
+}
+
 function getWaGatewayStatus(ss) {
   if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
   var props = PropertiesService.getScriptProperties();
@@ -1688,12 +1719,29 @@ function getWaGatewayStatus(ss) {
   var groupId = String(props.getProperty('WA_GROUP_ID') || cfg.waGroupId || '').trim();
   var lastSentDate = String(props.getProperty('LAST_WA_REMINDER_DATE') || '').trim();
   var lastStatus = String(props.getProperty('LAST_WA_REMINDER_STATUS') || '').trim();
+  var lastAutoDebug = String(props.getProperty('LAST_WA_AUTO_DEBUG') || '').trim();
 
   var effectiveUrl = gatewayUrl || (provider === 'fonnte' ? 'https://api.fonnte.com/send' : '');
   var hasAuth = provider === 'webhook' ? Boolean(effectiveUrl) : Boolean(token && effectiveUrl && groupId);
   if (provider === 'webhook' && !groupId) {
     // Custom webhook (n8n/Make/bot) may hardcode target group internally
     hasAuth = Boolean(effectiveUrl);
+  }
+
+  var waTriggerInstalled = null;
+  var autoAlpaTriggerInstalled = null;
+  var triggerCheckError = '';
+  try {
+    var triggers = ScriptApp.getProjectTriggers();
+    waTriggerInstalled = false;
+    autoAlpaTriggerInstalled = false;
+    for (var ti = 0; ti < triggers.length; ti++) {
+      var fn = triggers[ti].getHandlerFunction();
+      if (fn === 'cekDanKirimPengingatWa0830') waTriggerInstalled = true;
+      if (fn === 'prosesAutoAlpaHarian') autoAlpaTriggerInstalled = true;
+    }
+  } catch (trigErr) {
+    triggerCheckError = String(trigErr);
   }
 
   return {
@@ -1703,7 +1751,11 @@ function getWaGatewayStatus(ss) {
     hasGroupId: Boolean(groupId),
     hasGatewayUrl: Boolean(effectiveUrl),
     lastSentDate: lastSentDate,
-    lastStatus: lastStatus
+    lastStatus: lastStatus,
+    lastAutoDebug: lastAutoDebug,
+    waTriggerInstalled: waTriggerInstalled,
+    autoAlpaTriggerInstalled: autoAlpaTriggerInstalled,
+    triggerCheckError: triggerCheckError
   };
 }
 
@@ -2126,6 +2178,12 @@ function sendWaViaGateway(ss, messageText, meta) {
     var code = response.getResponseCode();
     var body = response.getContentText();
     var ok = code >= 200 && code < 300;
+    var parsedBody = null;
+    try { parsedBody = JSON.parse(body); } catch (e) {}
+    if (ok && parsedBody && parsedBody.status === false) {
+      ok = false;
+    }
+    var reasonText = parsedBody && (parsedBody.reason || parsedBody.message) ? String(parsedBody.reason || parsedBody.message) : body;
     return {
       status: ok ? 'success' : 'error',
       sent: ok,
@@ -2133,7 +2191,7 @@ function sendWaViaGateway(ss, messageText, meta) {
       gatewayResponse: body,
       message: ok
         ? 'Pengingat WA berhasil dikirim otomatis ke grup sekolah melalui ' + provider.toUpperCase() + '.'
-        : 'Gateway merespons HTTP ' + code + ': ' + body
+        : 'Gateway menolak pengiriman (' + provider.toUpperCase() + ' HTTP ' + code + '): ' + reasonText
     };
   } catch (err) {
     return {
@@ -2156,10 +2214,19 @@ function kirimPengingatWaBelumAbsenSekarang(forceSend, customMessage, customAppU
   }
   var msgToSend = (customMessage && String(customMessage).trim()) ? String(customMessage).trim() : data.messageText;
   var gwRes = sendWaViaGateway(ss, msgToSend, data);
+  var props = PropertiesService.getScriptProperties();
+  var jamLog = Utilities.formatDate(new Date(), getSchoolTimeZone(ss), 'HH:mm:ss');
   if (gwRes.sent) {
-    var props = PropertiesService.getScriptProperties();
-    props.setProperty('LAST_WA_REMINDER_DATE', data.tanggal);
-    props.setProperty('LAST_WA_REMINDER_STATUS', 'Terkirim (' + data.totalBelumAbsen + ' belum absen) pada ' + Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone() || 'Asia/Jakarta', 'HH:mm:ss'));
+    // Hanya tandai LAST_WA_REMINDER_DATE jika dipicu otomatis (bukan uji kirim manual) agar tes pagi tidak memblokir jadwal 08:30
+    if (!forceSend) {
+      props.setProperty('LAST_WA_REMINDER_DATE', data.tanggal);
+    }
+    props.setProperty(
+      'LAST_WA_REMINDER_STATUS',
+      (forceSend ? '[Manual] ' : '[Otomatis] ') + 'Terkirim (' + data.totalBelumAbsen + ' belum absen) pada ' + data.tanggal + ' ' + jamLog + ' WIB'
+    );
+  } else {
+    props.setProperty('LAST_WA_REMINDER_STATUS', 'Gagal pada ' + data.tanggal + ' ' + jamLog + ': ' + gwRes.message);
   }
   return {
     status: gwRes.status,
@@ -2175,16 +2242,22 @@ function cekDanKirimPengingatWa0830() {
   if (!ss) return 0;
   ensureSheets(ss);
 
+  var props = PropertiesService.getScriptProperties();
   var cfg = getSettingsData(ss) || {};
+  var nowParts = getJakartaNowParts(ss);
+  var todayISO = nowParts.todayISO;
+  var jamStr = formatMinutesGs(nowParts.nowMins);
+
   if (String(cfg.waReminderEnabled || 'true').toLowerCase() === 'false') {
+    props.setProperty('LAST_WA_AUTO_DEBUG', todayISO + ' ' + jamStr + ' WIB: Pengingat otomatis sedang dinonaktifkan di Pengaturan.');
     return 0;
   }
 
-  var nowParts = getJakartaNowParts(ss);
-  var todayISO = nowParts.todayISO;
-  if (nowParts.hariIni === 'Jumat' || isHolidayDateGs(todayISO, cfg)) return 0;
+  if (nowParts.hariIni === 'Jumat' || isHolidayDateGs(todayISO, cfg)) {
+    props.setProperty('LAST_WA_AUTO_DEBUG', todayISO + ' ' + jamStr + ' WIB: Dilewati (hari Jumat / libur sekolah).');
+    return 0;
+  }
 
-  var props = PropertiesService.getScriptProperties();
   if (props.getProperty('LAST_WA_REMINDER_DATE') === todayISO) {
     return 0;
   }
@@ -2196,16 +2269,19 @@ function cekDanKirimPengingatWa0830() {
 
   // Jalankan tepat di jendela waktu mulai pukul 08:30 (sampai +75 menit jika trigger sedikit bergeser)
   if (nowMins < targetMins || nowMins > targetMins + 75) {
+    props.setProperty('LAST_WA_AUTO_DEBUG', todayISO + ' ' + jamStr + ' WIB: Trigger aktif, menunggu jadwal kirim pukul ' + reminderJam + ' WIB.');
     return 0;
   }
 
   var gwStatus = getWaGatewayStatus(ss);
   if (!gwStatus.configured) {
+    props.setProperty('LAST_WA_AUTO_DEBUG', todayISO + ' ' + jamStr + ' WIB: Gagal — WA_GATEWAY_TOKEN atau WA_GROUP_ID belum lengkap.');
     Logger.log('Pengingat WA 08:30 dilewati: WA_GATEWAY_TOKEN / WA_GROUP_ID belum diatur.');
     return 0;
   }
 
   var res = kirimPengingatWaBelumAbsenSekarang(false, '', '');
+  props.setProperty('LAST_WA_AUTO_DEBUG', todayISO + ' ' + jamStr + ' WIB: ' + (res.message || 'Diproses'));
   Logger.log('cekDanKirimPengingatWa0830: ' + JSON.stringify(res));
   return res.sent ? 1 : 0;
 }
@@ -2765,7 +2841,11 @@ function getSettingsData(ss) {
     var k = String(rows[i][0] || '').trim();
     var v = rows[i][1];
     if (v instanceof Date) {
-      v = Utilities.formatDate(v, tz, 'HH:mm');
+      if (v.getFullYear() <= 1900) {
+        v = Utilities.formatDate(v, tz, 'HH:mm');
+      } else {
+        v = Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+      }
     } else {
       v = String(v || '').trim();
     }
@@ -3247,6 +3327,10 @@ export interface WaGatewayStatus {
   hasGatewayUrl?: boolean;
   lastSentDate?: string;
   lastStatus?: string;
+  lastAutoDebug?: string;
+  waTriggerInstalled?: boolean | null;
+  autoAlpaTriggerInstalled?: boolean | null;
+  triggerCheckError?: string;
 }
 
 export const MASTER_SCHEMA_VERSION_KEY = 'smp_nurul_abror_master_schema_v3';
@@ -5416,6 +5500,48 @@ export async function sendWaReminderRemote(
       success: false,
       sent: false,
       message: `Gagal mengirim pengingat WA via Apps Script: ${err.message || 'Error jaringan'}.`
+    };
+  }
+}
+
+export async function installAutoTriggersRemote(
+  webAppUrl: string
+): Promise<{ success: boolean; installed: boolean; waGatewayStatus?: WaGatewayStatus; message: string }> {
+  if (!webAppUrl) {
+    return {
+      success: false,
+      installed: false,
+      message: 'URL Google Apps Script Web App belum diatur.'
+    };
+  }
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'installAutoTriggers' })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json) {
+      return {
+        success: json.status === 'success',
+        installed: Boolean(json.installed),
+        waGatewayStatus: json.waGatewayStatus,
+        message: String(json.message || 'Proses pemasangan trigger selesai.')
+      };
+    }
+    return {
+      success: false,
+      installed: false,
+      message: `Gagal menghubungi Apps Script (HTTP ${res.status}).`
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      installed: false,
+      message: `Gagal memasang trigger otomatis: ${err.message || 'Error jaringan'}.`
     };
   }
 }

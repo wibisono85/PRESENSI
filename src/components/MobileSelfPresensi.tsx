@@ -935,6 +935,11 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                 {kegiatanDuty.peranKegiatan} ({settings.kegiatanConfig?.namaKegiatan}): Batas Hadir{' '}
                 <strong className="text-yellow-200">{kegiatanDuty.batasHadir} WIB</strong>
               </>
+            ) : kegiatanActiveToday && settings.kegiatanConfig?.modeRegulerSelamaKegiatan !== 'paralel_staf_tetap' ? (
+              <>
+                Mode {settings.kegiatanConfig?.namaKegiatan}:{' '}
+                <strong className="text-yellow-200">Tidak Ada Tugas Panitia / Pengawas Hari Ini</strong>
+              </>
             ) : teacher && ruleInfo ? (
               ruleInfo.ruleMode === 'sesuai_jadwal' ? (
                 hasTeachingTodayMain && personalBatasGuru ? (

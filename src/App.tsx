@@ -315,10 +315,10 @@ export default function App() {
   // Handler for saving settings (Syncs to Google Sheets backend)
   const handleSaveSettings = async (newSettings: Partial<AppSettings>) => {
     saveStoredSettings(newSettings);
-    const updated = { ...settings, ...newSettings };
+    const updated = { ...getStoredSettings(), ...settings, ...newSettings };
     setSettings(updated);
-    if (settings.webAppUrl) {
-      await postSaveSettings(settings.webAppUrl, updated);
+    if (updated.webAppUrl) {
+      await postSaveSettings(updated.webAppUrl, updated);
     }
   };
 
@@ -735,7 +735,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-100 font-sans text-slate-800 flex flex-col selection:bg-[#2F5597] selection:text-white">
+    <div className="min-h-screen bg-slate-100 print:bg-white print:min-h-0 font-sans text-slate-800 flex flex-col selection:bg-[#2F5597] selection:text-white">
       {/* Top Fixed Header */}
       <Header
         activeTab={activeTab}
@@ -772,7 +772,7 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8 print:p-0 print:max-w-none print:m-0">
         {/* Tab 0: Scan Barcode / QR Presensi (GPS & Kios) */}
         {activeTab === 'scan_qr' && (
           <ScanPresensiView

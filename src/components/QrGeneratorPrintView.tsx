@@ -37,12 +37,21 @@ export const QrGeneratorPrintView: React.FC<QrGeneratorPrintViewProps> = ({
     ? masterList
     : masterList.filter(m => m.nama === selectedTeacherFilter);
 
+  const cardsPerSheet = sideMode === 'both' ? 3 : 9;
+  const printSheets = React.useMemo(() => {
+    const chunks: MasterGuruStaf[][] = [];
+    for (let i = 0; i < filteredTeachers.length; i += cardsPerSheet) {
+      chunks.push(filteredTeachers.slice(i, i + cardsPerSheet));
+    }
+    return chunks;
+  }, [filteredTeachers, cardsPerSheet]);
+
   const handlePrint = () => {
     window.print();
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 print:space-y-0">
       {/* Sub Tabs Navigation */}
       <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap gap-2">
@@ -82,7 +91,7 @@ export const QrGeneratorPrintView: React.FC<QrGeneratorPrintViewProps> = ({
 
       {/* VIEW 1: Cetak & Download Kartu ID Guru */}
       {activeSubTab === 'kartu_guru' && (
-        <div className="space-y-4">
+        <div className="space-y-4 print:space-y-0">
           {/* Information & Feature Highlight Banner */}
           <div className="bg-gradient-to-r from-blue-50 via-indigo-50/40 to-slate-50 border border-blue-200/80 rounded-xl p-3.5 print:hidden shadow-2xs">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -200,16 +209,24 @@ export const QrGeneratorPrintView: React.FC<QrGeneratorPrintViewProps> = ({
             ))}
           </div>
 
-          {/* Hidden on screen, Active ONLY when printing to A4 PDF */}
-          <div className="hidden print:block id-cards-a4-grid">
-            {filteredTeachers.map((teacher, idx) => (
-              <TeacherIdCard
-                key={`print-${teacher.no || idx}-${teacher.nama}-${idx}`}
-                teacher={teacher}
-                settings={settings}
-                sideMode={sideMode}
-                showCutGuides={showCutGuides}
-              />
+          {/* Hidden on screen, Active ONLY when printing to A4 PDF (strictly paginated per sheet) */}
+          <div className="hidden print:block">
+            {printSheets.map((sheetTeachers, sheetIdx) => (
+              <div
+                key={`sheet-${sheetIdx}`}
+                data-side-mode={sideMode}
+                className="id-cards-a4-sheet"
+              >
+                {sheetTeachers.map((teacher, idx) => (
+                  <TeacherIdCard
+                    key={`print-${sheetIdx}-${teacher.no || idx}-${teacher.nama}-${idx}`}
+                    teacher={teacher}
+                    settings={settings}
+                    sideMode={sideMode}
+                    showCutGuides={showCutGuides}
+                  />
+                ))}
+              </div>
             ))}
           </div>
         </div>

@@ -392,10 +392,10 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 print:space-y-0">
       {/* Top Navigation Bar: Only show full mode selector if Admin, otherwise show clean guide banner */}
       {isAdmin ? (
-        <div className="bg-white rounded-2xl p-3 sm:p-4 border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="print:hidden bg-white rounded-2xl p-3 sm:p-4 border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1.5 sm:gap-2">
             {/* Mode 1 Button: HP Guru (Default & Simple) */}
             <button

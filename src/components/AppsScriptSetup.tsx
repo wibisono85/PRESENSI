@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { APPS_SCRIPT_CODE, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus } from '../utils/googleAppsScript';
+import { APPS_SCRIPT_CODE, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, installAutoTriggersRemote } from '../utils/googleAppsScript';
 import { DEFAULT_SCHOOL_COORDS } from '../utils/qrAndGeoUtils';
 import { resolveTeacherAttendanceRule } from '../utils/scheduleTimeEvaluator';
 import { formatLongDateIndonesian, normalizeHolidayDates } from '../utils/dateUtils';
@@ -29,7 +29,8 @@ import {
   Send,
   CalendarOff,
   Plus,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 
 interface AppsScriptSetupProps {
@@ -66,10 +67,6 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
   const [ruleSearch, setRuleSearch] = useState<string>('');
   const [ruleFilter, setRuleFilter] = useState<'semua' | 'wajib_harian' | 'sesuai_jadwal' | 'ganda' | 'guru_bk'>('semua');
 
-  useEffect(() => {
-    setAttendanceRuleOverrides(settings.attendanceRuleOverrides || {});
-  }, [settings.attendanceRuleOverrides]);
-
   // School GPS Location state
   const [schoolLatitude, setSchoolLatitude] = useState<string>(
     String(settings.schoolLatitude !== undefined ? settings.schoolLatitude : DEFAULT_SCHOOL_COORDS.latitude)
@@ -104,6 +101,7 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
   );
   const [isTestingWa, setIsTestingWa] = useState<boolean>(false);
   const [waTestResult, setWaTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [isInstallingTriggers, setIsInstallingTriggers] = useState<boolean>(false);
 
   // Auto-Alpa Settings state
   const [autoAlpaEnabled, setAutoAlpaEnabled] = useState<boolean>(settings.autoAlpaEnabled !== false);
@@ -119,8 +117,40 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
   const [newLiburDate, setNewLiburDate] = useState<string>('');
 
   useEffect(() => {
+    setWebAppUrl(settings.webAppUrl);
+    setSheetUrl(settings.sheetUrl);
+    setThreshold(settings.jamMasukThreshold || '07:25');
+    setGuruToleransiMenit(settings.guruToleransiMenit ?? 0);
+    setGuruTanpaJadwalWajibHadir(settings.guruTanpaJadwalWajibHadir ?? false);
+    setAttendanceRuleOverrides(settings.attendanceRuleOverrides || {});
+    setSchoolLatitude(String(settings.schoolLatitude !== undefined ? settings.schoolLatitude : DEFAULT_SCHOOL_COORDS.latitude));
+    setSchoolLongitude(String(settings.schoolLongitude !== undefined ? settings.schoolLongitude : DEFAULT_SCHOOL_COORDS.longitude));
+    setSchoolRadiusMeters(settings.schoolRadiusMeters || 150);
+    setRequireLocation(settings.requireLocation !== false);
+    setQuotaPeriode(settings.quotaPeriode || 'Bulanan');
+    setQuotaIzin(settings.quotaIzin ?? 3);
+    setQuotaSakit(settings.quotaSakit ?? 5);
+    setQuotaAlpa(settings.quotaAlpa ?? 1);
+    setQuotaDinasLuar(settings.quotaDinasLuar ?? 5);
+    setQuotaTanggalMulai(settings.quotaTanggalMulai || `${new Date().getFullYear()}-07-01`);
+    setWhatsappGroupUrl(settings.whatsappGroupUrl || DEFAULT_WHATSAPP_GROUP_URL);
+    setWaReminderEnabled(settings.waReminderEnabled !== false);
+    setWaReminderJam(settings.waReminderJam || '08:30');
+    setWaGatewayProvider(settings.waGatewayProvider || 'fonnte');
+    setWaGatewayUrl(settings.waGatewayUrl || '');
+    setWaGroupId(settings.waGroupId || '');
+    setWaAppPublicUrl(
+      settings.waAppPublicUrl || (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '')
+    );
+    setAutoAlpaEnabled(settings.autoAlpaEnabled !== false);
+    setAutoAlpaGraceMenit(settings.autoAlpaGraceMenit ?? 90);
+    setAutoAlpaCutoffMode(settings.autoAlpaCutoffMode || 'setelah_jam_masuk');
+    setAutoAlpaBatasAkhirJam(settings.autoAlpaBatasAkhirJam || '09:00');
+    setAutoAlpaMulaiTanggal(
+      settings.autoAlpaMulaiTanggal || `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`
+    );
     setHariLibur(normalizeHolidayDates(settings.hariLibur));
-  }, [settings.hariLibur]);
+  }, [settings]);
 
   const [copied, setCopied] = useState<boolean>(false);
   const [isTesting, setIsTesting] = useState<boolean>(false);
@@ -1026,8 +1056,8 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white/90 p-3 rounded-xl border border-emerald-200 text-[11px]">
-                <div className="space-y-0.5 text-slate-700">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white/90 p-3.5 rounded-xl border border-emerald-200 text-[11px]">
+                <div className="space-y-1 text-slate-700">
                   <div>
                     Status Gateway Server:{' '}
                     <strong className={waGatewayStatus?.configured ? 'text-emerald-700' : 'text-amber-700'}>
@@ -1036,6 +1066,25 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                         : 'Belum Lengkap — Tambahkan WA_GATEWAY_TOKEN di Script Properties Apps Script'}
                     </strong>
                   </div>
+                  <div>
+                    Jadwal Otomatis (Trigger Apps Script):{' '}
+                    {waGatewayStatus?.waTriggerInstalled === true ? (
+                      <strong className="text-emerald-700">Aktif (Terpasang di Google Apps Script)</strong>
+                    ) : waGatewayStatus?.waTriggerInstalled === false ? (
+                      <strong className="text-rose-700">
+                        BELUM AKTIF — Klik tombol &ldquo;Aktifkan Trigger Otomatis&rdquo; atau jalankan pasangkanSemuaTriggerOtomatis di Apps Script
+                      </strong>
+                    ) : (
+                      <strong className="text-amber-700">
+                        Belum Terverifikasi (Perbarui Code.gs &amp; pastikan Scope ScriptApp aktif)
+                      </strong>
+                    )}
+                  </div>
+                  {waGatewayStatus?.lastAutoDebug && (
+                    <div className="text-[10.5px] text-slate-600">
+                      Log Trigger Otomatis: <span className="font-mono">{waGatewayStatus.lastAutoDebug}</span>
+                    </div>
+                  )}
                   {waGatewayStatus?.lastStatus && (
                     <div className="text-[10.5px] text-slate-500">
                       Riwayat terakhir ({waGatewayStatus.lastSentDate || '-'}): {waGatewayStatus.lastStatus}
@@ -1043,26 +1092,52 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                   )}
                 </div>
 
-                {onTestWaReminder && (
-                  <button
-                    type="button"
-                    disabled={isTestingWa}
-                    onClick={async () => {
-                      setIsTestingWa(true);
-                      setWaTestResult(null);
-                      try {
-                        const res = await onTestWaReminder();
-                        setWaTestResult({ success: res.success && res.sent, message: res.message });
-                      } finally {
-                        setIsTestingWa(false);
-                      }
-                    }}
-                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 transition cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>{isTestingWa ? 'Menguji Kirim...' : 'Uji Kirim Pengingat Sekarang'}</span>
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {webAppUrl.trim() && (
+                    <button
+                      type="button"
+                      disabled={isInstallingTriggers}
+                      onClick={async () => {
+                        setIsInstallingTriggers(true);
+                        setWaTestResult(null);
+                        try {
+                          const res = await installAutoTriggersRemote(webAppUrl.trim());
+                          setWaTestResult({ success: res.success, message: res.message });
+                          if (res.success) {
+                            await onTestConnection();
+                          }
+                        } finally {
+                          setIsInstallingTriggers(false);
+                        }
+                      }}
+                      className="px-3 py-2 bg-[#2F5597] hover:bg-[#234278] disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>{isInstallingTriggers ? 'Memasang Trigger...' : 'Aktifkan Trigger Otomatis'}</span>
+                    </button>
+                  )}
+
+                  {onTestWaReminder && (
+                    <button
+                      type="button"
+                      disabled={isTestingWa}
+                      onClick={async () => {
+                        setIsTestingWa(true);
+                        setWaTestResult(null);
+                        try {
+                          const res = await onTestWaReminder();
+                          setWaTestResult({ success: res.success && res.sent, message: res.message });
+                        } finally {
+                          setIsTestingWa(false);
+                        }
+                      }}
+                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{isTestingWa ? 'Menguji Kirim...' : 'Uji Kirim Pengingat Sekarang'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {waTestResult && (

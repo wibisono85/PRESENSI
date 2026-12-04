@@ -79,31 +79,44 @@ export const TeacherIdCard: React.FC<TeacherIdCardProps> = ({
   const showBack = sideMode === 'both' || currentSide === 'back';
 
   return (
-    <div className="flex flex-col items-center id-card-print-box break-inside-avoid">
-      {/* Outer Card Container with Cutting Guides */}
-      <div className="relative group">
-        {showCutGuides && (
-          <div className="absolute -inset-1.5 border border-dashed border-slate-300 rounded-[16px] pointer-events-none print:border-slate-400">
-            <span className="hidden print:inline-block absolute -top-2.5 right-1.5 text-[6.5px] font-mono text-slate-500 bg-white px-1">
-              ✂ 54x86mm
-            </span>
-          </div>
-        )}
-
+    <div
+      data-side-mode={sideMode}
+      className="flex flex-col items-center id-card-print-box break-inside-avoid"
+    >
+      {/* Outer Card Container */}
+      <div
+        className={`relative group ${
+          sideMode === 'both' ? 'flex flex-col gap-4 print:flex-row print:gap-[5mm] print:items-start' : ''
+        }`}
+      >
         {/* ========================================================
             SISI DEPAN (FRONT SIDE) - UKURAN STANDAR 54mm x 86mm
             ======================================================== */}
         {(sideMode === 'front' || sideMode === 'both' || currentSide === 'front') && (
           <div
-            ref={frontCardRef}
-            style={{
-              width: '215px',
-              height: '342px',
-            }}
-            className={`bg-white rounded-[12px] shadow-sm border border-slate-300 flex flex-col justify-between overflow-hidden relative select-none print:shadow-none print:border-slate-800 print:w-[54mm] print:h-[86mm] print:rounded-[3mm] ${
-              sideMode === 'both' ? 'mb-4 print:mb-0' : currentSide === 'front' ? 'block' : 'hidden print:block'
+            className={`relative ${
+              sideMode === 'both'
+                ? 'block'
+                : sideMode === 'front'
+                ? currentSide === 'front'
+                  ? 'block'
+                  : 'hidden print:block'
+                : currentSide === 'front'
+                ? 'block print:hidden'
+                : 'hidden'
             }`}
           >
+            {showCutGuides && (
+              <div className="absolute -inset-1.5 print:-inset-[1.2mm] border border-dashed border-slate-300 rounded-[16px] print:rounded-[3.5mm] pointer-events-none print:border-slate-400">
+                <span className="hidden print:inline-block absolute -top-[2.7mm] right-[1mm] text-[5.5px] leading-none font-mono text-slate-500 bg-white px-0.5">
+                  ✂ 54×86mm
+                </span>
+              </div>
+            )}
+            <div
+              ref={frontCardRef}
+              className="w-[215px] h-[342px] bg-white rounded-[12px] shadow-sm border border-slate-300 flex flex-col justify-between overflow-hidden relative select-none print:shadow-none print:border-slate-800 print:!w-[54mm] print:!h-[86mm] print:rounded-[3mm]"
+            >
             {/* Lanyard Punch Hole Indicator */}
             <div className="w-full pt-1.5 pb-0.5 flex justify-center bg-[#152a4a] print:bg-[#152a4a]">
               <div className="w-8 h-1 rounded-full bg-slate-400/40 border border-slate-500/30" />
@@ -182,21 +195,38 @@ export const TeacherIdCard: React.FC<TeacherIdCardProps> = ({
               </div>
               <span className="font-mono text-[6px] text-slate-400">TP. 2026/2027</span>
             </div>
+            </div>
           </div>
         )}
 
         {/* ========================================================
             SISI BELAKANG (BACK SIDE) - UKURAN STANDAR 54mm x 86mm
             ======================================================== */}
-        {(sideMode === 'back' || (sideMode !== 'both' && currentSide === 'back')) && (
+        {(sideMode === 'back' || sideMode === 'both' || currentSide === 'back') && (
           <div
-            ref={backCardRef}
-            style={{
-              width: '215px',
-              height: '342px',
-            }}
-            className="bg-white rounded-[12px] shadow-sm border border-slate-300 flex flex-col justify-between overflow-hidden relative select-none print:shadow-none print:border-slate-800 print:w-[54mm] print:h-[86mm] print:rounded-[3mm]"
+            className={`relative ${
+              sideMode === 'both'
+                ? 'block'
+                : sideMode === 'back'
+                ? currentSide === 'back'
+                  ? 'block'
+                  : 'hidden print:block'
+                : currentSide === 'back'
+                ? 'block print:hidden'
+                : 'hidden'
+            }`}
           >
+            {showCutGuides && (
+              <div className="absolute -inset-1.5 print:-inset-[1.2mm] border border-dashed border-slate-300 rounded-[16px] print:rounded-[3.5mm] pointer-events-none print:border-slate-400">
+                <span className="hidden print:inline-block absolute -top-[2.7mm] right-[1mm] text-[5.5px] leading-none font-mono text-slate-500 bg-white px-0.5">
+                  ✂ 54×86mm
+                </span>
+              </div>
+            )}
+            <div
+              ref={backCardRef}
+              className="w-[215px] h-[342px] bg-white rounded-[12px] shadow-sm border border-slate-300 flex flex-col justify-between overflow-hidden relative select-none print:shadow-none print:border-slate-800 print:!w-[54mm] print:!h-[86mm] print:rounded-[3mm]"
+            >
             {/* Lanyard Punch Hole Indicator */}
             <div className="w-full pt-1.5 pb-0.5 flex justify-center bg-[#152a4a]">
               <div className="w-8 h-1 rounded-full bg-slate-400/40 border border-slate-500/30" />
@@ -263,6 +293,7 @@ export const TeacherIdCard: React.FC<TeacherIdCardProps> = ({
             {/* Footer Card */}
             <div className="bg-[#152a4a] text-amber-200 px-2 py-0.5 text-center text-[6px] font-bold tracking-wider uppercase">
               Mencetak Generasi Berakhlak &amp; Berprestasi
+            </div>
             </div>
           </div>
         )}
