@@ -50,7 +50,8 @@ import {
   postBatchSaveKegiatanLogs,
   deleteKegiatanLogRemote,
   WaGatewayStatus,
-  sendWaReminderRemote
+  sendWaReminderRemote,
+  resolveAppPublicUrl
 } from './utils/googleAppsScript';
 import { getLocalJadwal } from './utils/jadwalEngine';
 import { formatDateISO, formatLongDateIndonesian, isSchoolHolidayDate } from './utils/dateUtils';
@@ -714,14 +715,19 @@ export default function App() {
     setActiveTab('input');
   };
 
-  const handleSendWaReminder = async (customMessage?: string, forceSend: boolean = false) => {
-    const appPublicUrl =
-      settings.waAppPublicUrl ||
-      (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '');
+  const handleSendWaReminder = async (
+    customMessage?: string,
+    forceSend: boolean = false,
+    mode?: 'belum_absen' | 'pagi_0600' | 'malam_1900',
+    targetDate?: string
+  ) => {
+    const appPublicUrl = resolveAppPublicUrl(settings.waAppPublicUrl);
     const res = await sendWaReminderRemote(settings.webAppUrl, {
       forceSend,
       customMessage,
-      appPublicUrl
+      appPublicUrl,
+      mode,
+      targetDate
     });
     if (res.sent) {
       setWaGatewayStatus((prev) => ({
@@ -952,7 +958,7 @@ export default function App() {
             onBatchSaveLogs={handleBatchSaveKegiatanLogs}
             onDeleteLog={handleDeleteKegiatanLog}
             onRunKegiatanAutoAlpa={handleRunKegiatanAutoAlpa}
-            onSendWaReminder={(customMessage) => handleSendWaReminder(customMessage, true)}
+            onSendWaReminder={(customMessage, mode, targetDate) => handleSendWaReminder(customMessage, true, mode, targetDate)}
             onRefreshData={() => loadData(settings.webAppUrl)}
             onNavigateToSetup={() => setActiveTab('setup')}
           />
@@ -965,7 +971,7 @@ export default function App() {
             onSaveSettings={handleSaveSettings}
             onTestConnection={() => loadData(settings.webAppUrl)}
             onSeedMasterData={handleSeedMaster}
-            onTestWaReminder={() => handleSendWaReminder(undefined, true)}
+            onTestWaReminder={(mode) => handleSendWaReminder(undefined, true, mode)}
             waGatewayStatus={waGatewayStatus}
             masterCount={masterList.length}
             masterList={masterList}

@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import html2canvas from 'html2canvas';
 import { MasterGuruStaf, AppSettings } from '../types';
 import { getTeacherQrCode, getTeacherDirectUrl } from '../utils/qrAndGeoUtils';
+import { resolveAppPublicUrl } from '../utils/googleAppsScript';
 import { buildMapelString } from '../utils/jadwalEngine';
 import { 
   Download, 
@@ -34,7 +35,7 @@ export const TeacherIdCard: React.FC<TeacherIdCardProps> = ({
   const frontCardRef = useRef<HTMLDivElement>(null);
   const backCardRef = useRef<HTMLDivElement>(null);
 
-  const directUrl = getTeacherDirectUrl(teacher);
+  const directUrl = getTeacherDirectUrl(teacher, resolveAppPublicUrl(settings.waAppPublicUrl));
   const qrCodeRaw = getTeacherQrCode(teacher);
 
   // Get clean initials for avatar

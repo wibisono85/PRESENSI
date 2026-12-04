@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { APPS_SCRIPT_CODE, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, installAutoTriggersRemote } from '../utils/googleAppsScript';
+import { APPS_SCRIPT_CODE, DEFAULT_APP_PUBLIC_URL, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, installAutoTriggersRemote, resolveAppPublicUrl } from '../utils/googleAppsScript';
 import { DEFAULT_SCHOOL_COORDS } from '../utils/qrAndGeoUtils';
 import { resolveTeacherAttendanceRule } from '../utils/scheduleTimeEvaluator';
 import { formatLongDateIndonesian, normalizeHolidayDates } from '../utils/dateUtils';
@@ -38,7 +38,7 @@ interface AppsScriptSetupProps {
   onSaveSettings: (newSettings: Partial<AppSettings>) => void;
   onTestConnection: () => Promise<void>;
   onSeedMasterData: () => Promise<{ success: boolean; message: string }>;
-  onTestWaReminder?: () => Promise<{ success: boolean; sent: boolean; message: string }>;
+  onTestWaReminder?: (mode?: 'belum_absen' | 'pagi_0600' | 'malam_1900') => Promise<{ success: boolean; sent: boolean; message: string }>;
   waGatewayStatus?: WaGatewayStatus;
   masterCount: number;
   masterList?: MasterGuruStaf[];
@@ -91,15 +91,23 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
   const [whatsappGroupUrl, setWhatsappGroupUrl] = useState<string>(settings.whatsappGroupUrl || DEFAULT_WHATSAPP_GROUP_URL);
   const [waReminderEnabled, setWaReminderEnabled] = useState<boolean>(settings.waReminderEnabled !== false);
   const [waReminderJam, setWaReminderJam] = useState<string>(settings.waReminderJam || '08:30');
+  const [waMorningBriefEnabled, setWaMorningBriefEnabled] = useState<boolean>(settings.waMorningBriefEnabled !== false);
+  const [waMorningBriefJam, setWaMorningBriefJam] = useState<string>(settings.waMorningBriefJam || '06:00');
+  const [waEveningBriefEnabled, setWaEveningBriefEnabled] = useState<boolean>(settings.waEveningBriefEnabled !== false);
+  const [waEveningBriefJam, setWaEveningBriefJam] = useState<string>(settings.waEveningBriefJam || '19:00');
+  const [waBriefScope, setWaBriefScope] = useState<'kegiatan_dan_reguler' | 'kegiatan_saja'>(
+    settings.waBriefScope || 'kegiatan_dan_reguler'
+  );
   const [waGatewayProvider, setWaGatewayProvider] = useState<'fonnte' | 'wablas' | 'webhook'>(
     settings.waGatewayProvider || 'fonnte'
   );
   const [waGatewayUrl, setWaGatewayUrl] = useState<string>(settings.waGatewayUrl || '');
   const [waGroupId, setWaGroupId] = useState<string>(settings.waGroupId || '');
   const [waAppPublicUrl, setWaAppPublicUrl] = useState<string>(
-    settings.waAppPublicUrl || (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '')
+    resolveAppPublicUrl(settings.waAppPublicUrl)
   );
   const [isTestingWa, setIsTestingWa] = useState<boolean>(false);
+  const [testingWaMode, setTestingWaMode] = useState<'belum_absen' | 'pagi_0600' | 'malam_1900' | null>(null);
   const [waTestResult, setWaTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [isInstallingTriggers, setIsInstallingTriggers] = useState<boolean>(false);
 
@@ -136,12 +144,15 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
     setWhatsappGroupUrl(settings.whatsappGroupUrl || DEFAULT_WHATSAPP_GROUP_URL);
     setWaReminderEnabled(settings.waReminderEnabled !== false);
     setWaReminderJam(settings.waReminderJam || '08:30');
+    setWaMorningBriefEnabled(settings.waMorningBriefEnabled !== false);
+    setWaMorningBriefJam(settings.waMorningBriefJam || '06:00');
+    setWaEveningBriefEnabled(settings.waEveningBriefEnabled !== false);
+    setWaEveningBriefJam(settings.waEveningBriefJam || '19:00');
+    setWaBriefScope(settings.waBriefScope || 'kegiatan_dan_reguler');
     setWaGatewayProvider(settings.waGatewayProvider || 'fonnte');
     setWaGatewayUrl(settings.waGatewayUrl || '');
     setWaGroupId(settings.waGroupId || '');
-    setWaAppPublicUrl(
-      settings.waAppPublicUrl || (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '')
-    );
+    setWaAppPublicUrl(resolveAppPublicUrl(settings.waAppPublicUrl));
     setAutoAlpaEnabled(settings.autoAlpaEnabled !== false);
     setAutoAlpaGraceMenit(settings.autoAlpaGraceMenit ?? 90);
     setAutoAlpaCutoffMode(settings.autoAlpaCutoffMode || 'setelah_jam_masuk');
@@ -223,6 +234,11 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
         whatsappGroupUrl: whatsappGroupUrl.trim() || DEFAULT_WHATSAPP_GROUP_URL,
         waReminderEnabled,
         waReminderJam: waReminderJam.trim() || '08:30',
+        waMorningBriefEnabled,
+        waMorningBriefJam: waMorningBriefJam.trim() || '06:00',
+        waEveningBriefEnabled,
+        waEveningBriefJam: waEveningBriefJam.trim() || '19:00',
+        waBriefScope,
         waGatewayProvider,
         waGatewayUrl: waGatewayUrl.trim(),
         waGroupId: waGroupId.trim(),
@@ -385,23 +401,42 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
               <p className="leading-relaxed">
                 Tambahkan <strong>Repository Variables</strong> di GitHub (<strong>Settings &rarr; Secrets and variables &rarr; Actions &rarr; tab Variables</strong>) dengan nama <code className="font-mono font-bold bg-indigo-100 px-1 rounded">VITE_WEB_APP_URL</code> (isi dengan URL Web App di atas) dan opsional <code className="font-mono font-bold bg-indigo-100 px-1 rounded">VITE_SHEET_URL</code>, lalu jalankan ulang GitHub Action.
               </p>
-              {webAppUrl.trim() && typeof window !== 'undefined' && (
+              {typeof window !== 'undefined' && (
                 <div className="pt-1 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      const shareUrl = `${window.location.origin}${window.location.pathname}?webAppUrl=${encodeURIComponent(webAppUrl.trim())}`;
-                      navigator.clipboard.writeText(shareUrl);
+                      const cleanBase = resolveAppPublicUrl(waAppPublicUrl);
+                      navigator.clipboard.writeText(cleanBase);
                       setTestResult({
                         success: true,
-                        message: 'Tautan cepat HP guru (?webAppUrl=...) berhasil disalin! Bagikan link ini agar perangkat guru otomatis sinkron.'
+                        message: `Link ringkas HP guru (${cleanBase}) berhasil disalin!`
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg font-bold text-[11px] transition"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg font-bold text-[11px] transition cursor-pointer"
                   >
                     <Copy className="w-3 h-3" />
-                    <span>Salin Link Aplikasi Siap Pakai (untuk HP Guru)</span>
+                    <span>Salin Link Ringkas ({DEFAULT_APP_PUBLIC_URL})</span>
                   </button>
+                  {webAppUrl.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base = resolveAppPublicUrl(waAppPublicUrl);
+                        const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+                        const shareUrl = `${normalizedBase}?webAppUrl=${encodeURIComponent(webAppUrl.trim())}`;
+                        navigator.clipboard.writeText(shareUrl);
+                        setTestResult({
+                          success: true,
+                          message: 'Tautan cepat HP guru (?webAppUrl=...) berhasil disalin! Bagikan link ini agar perangkat guru otomatis sinkron ke Google Sheets.'
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg font-bold text-[11px] transition cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Salin Link Auto-Sinkron (?webAppUrl=...)</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -942,22 +977,13 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                   <BellRing className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                   <div>
                     <h4 className="text-xs sm:text-sm font-bold text-emerald-950">
-                      Grup WhatsApp Resmi &amp; Pengingat Otomatis Pukul 08:30 WIB
+                      Grup WhatsApp Resmi &amp; 3 Jadwal Pengingat Otomatis (19:00 H-1, 06:00 Pagi &amp; 08:30)
                     </h4>
                     <p className="text-[11px] text-emerald-900 leading-relaxed mt-0.5">
-                      Link undangan grup WA dipakai guru/staf untuk melapor Izin/Sakit/Dinas dari rumah dan oleh Admin di tab <strong>Belum Absen</strong>. Untuk kirim <strong>100% otomatis setiap pukul 08:30 WIB tanpa membuka aplikasi</strong>, Apps Script memerlukan WA Gateway (Fonnte / Wablas / Webhook).
+                      Sistem otomatis mengirim pengingat <strong>100% tanpa membuka aplikasi</strong> melalui Apps Script + WA Gateway (Fonnte/Wablas/Webhook): jadwal tugas esok hari pukul <strong>19:00</strong>, kesiapan pagi pukul <strong>06:00</strong>, dan rekap belum presensi pukul <strong>08:30 WIB</strong>.
                     </p>
                   </div>
                 </div>
-                <label className="inline-flex items-center gap-2 cursor-pointer shrink-0 bg-white px-3 py-1.5 rounded-lg border border-emerald-300 text-xs font-bold text-emerald-950">
-                  <input
-                    type="checkbox"
-                    checked={waReminderEnabled}
-                    onChange={(e) => setWaReminderEnabled(e.target.checked)}
-                    className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
-                  />
-                  <span>{waReminderEnabled ? 'Pengingat 08:30 Aktif' : 'Nonaktif'}</span>
-                </label>
               </div>
 
               <div>
@@ -973,19 +999,93 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-3.5 rounded-xl border border-emerald-200/80">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Jam Kirim Pengingat Harian
-                  </label>
+              {/* 3 Jadwal Kirim Harian */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* 1. Malam H-1 (19:00) */}
+                <div className="bg-white p-3.5 rounded-xl border border-indigo-200/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-indigo-950">1. Pengingat Malam (H-1)</span>
+                    <input
+                      type="checkbox"
+                      checked={waEveningBriefEnabled}
+                      onChange={(e) => setWaEveningBriefEnabled(e.target.checked)}
+                      className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500 cursor-pointer"
+                    />
+                  </div>
+                  <input
+                    type="time"
+                    value={waEveningBriefJam}
+                    onChange={(e) => setWaEveningBriefJam(e.target.value)}
+                    disabled={!waEveningBriefEnabled}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 disabled:opacity-50"
+                  />
+                  <p className="text-[10.5px] text-slate-600 leading-relaxed">
+                    Default <strong>19:00 WIB</strong>. Mengirim daftar Pengawas/Panitia (atau guru terjadwal mengajar) untuk <strong>esok hari</strong>. Tetap kirim Jumat malam untuk jadwal Sabtu; otomatis libur Kamis malam.
+                  </p>
+                </div>
+
+                {/* 2. Pagi Hari H (06:00) */}
+                <div className="bg-white p-3.5 rounded-xl border border-amber-200/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-amber-950">2. Pengingat Pagi (Hari H)</span>
+                    <input
+                      type="checkbox"
+                      checked={waMorningBriefEnabled}
+                      onChange={(e) => setWaMorningBriefEnabled(e.target.checked)}
+                      className="w-4 h-4 text-amber-600 rounded focus:ring-amber-500 cursor-pointer"
+                    />
+                  </div>
+                  <input
+                    type="time"
+                    value={waMorningBriefJam}
+                    onChange={(e) => setWaMorningBriefJam(e.target.value)}
+                    disabled={!waMorningBriefEnabled}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 disabled:opacity-50"
+                  />
+                  <p className="text-[10.5px] text-slate-600 leading-relaxed">
+                    Default <strong>06:00 WIB</strong>. Pesan pendukung pagi berisi ringkasan petugas/guru pagi &amp; pengingat scan presensi sebelum batas masuk.
+                  </p>
+                </div>
+
+                {/* 3. Cek Belum Absen (08:30) */}
+                <div className="bg-white p-3.5 rounded-xl border border-emerald-200/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-emerald-950">3. Pengingat Belum Absen</span>
+                    <input
+                      type="checkbox"
+                      checked={waReminderEnabled}
+                      onChange={(e) => setWaReminderEnabled(e.target.checked)}
+                      className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500 cursor-pointer"
+                    />
+                  </div>
                   <input
                     type="time"
                     value={waReminderJam}
                     onChange={(e) => setWaReminderJam(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
+                    disabled={!waReminderEnabled}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 disabled:opacity-50"
                   />
+                  <p className="text-[10.5px] text-slate-600 leading-relaxed">
+                    Default <strong>08:30 WIB</strong>. Menyebut nama yang belum scan sebelum batas Auto-Alpa otomatis berjalan.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-3.5 rounded-xl border border-emerald-200/80">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Cakupan Pengingat 19:00 &amp; 06:00
+                  </label>
+                  <select
+                    value={waBriefScope}
+                    onChange={(e) => setWaBriefScope(e.target.value as 'kegiatan_dan_reguler' | 'kegiatan_saja')}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="kegiatan_dan_reguler">Kegiatan Ujian + Hari KBM Reguler (Semester 2)</option>
+                    <option value="kegiatan_saja">Hanya Saat Kegiatan / Ujian Aktif (ASAS/ATS)</option>
+                  </select>
                   <p className="text-[10.5px] text-slate-500 mt-1">
-                    Default: 08:30 WIB (sebelum batas Auto-Alpa 08:55 / 09:00).
+                    Saat ASAS aktif otomatis memakai jadwal Panitia &amp; Pengawas; di luar ASAS otomatis memakai jadwal mengajar guru.
                   </p>
                 </div>
 
@@ -1050,13 +1150,13 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                     type="url"
                     value={waAppPublicUrl}
                     onChange={(e) => setWaAppPublicUrl(e.target.value)}
-                    placeholder="https://username.github.io/presensi/"
+                    placeholder={DEFAULT_APP_PUBLIC_URL}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-mono text-slate-800"
                   />
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white/90 p-3.5 rounded-xl border border-emerald-200 text-[11px]">
+              <div className="flex flex-col gap-3 bg-white/90 p-3.5 rounded-xl border border-emerald-200 text-[11px]">
                 <div className="space-y-1 text-slate-700">
                   <div>
                     Status Gateway Server:{' '}
@@ -1085,6 +1185,16 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                       Log Trigger Otomatis: <span className="font-mono">{waGatewayStatus.lastAutoDebug}</span>
                     </div>
                   )}
+                  {waGatewayStatus?.lastEveningStatus && (
+                    <div className="text-[10.5px] text-indigo-700">
+                      Slot Malam 19:00: {waGatewayStatus.lastEveningStatus}
+                    </div>
+                  )}
+                  {waGatewayStatus?.lastMorningStatus && (
+                    <div className="text-[10.5px] text-amber-700">
+                      Slot Pagi 06:00: {waGatewayStatus.lastMorningStatus}
+                    </div>
+                  )}
                   {waGatewayStatus?.lastStatus && (
                     <div className="text-[10.5px] text-slate-500">
                       Riwayat terakhir ({waGatewayStatus.lastSentDate || '-'}): {waGatewayStatus.lastStatus}
@@ -1092,7 +1202,7 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
                   {webAppUrl.trim() && (
                     <button
                       type="button"
@@ -1118,24 +1228,70 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                   )}
 
                   {onTestWaReminder && (
-                    <button
-                      type="button"
-                      disabled={isTestingWa}
-                      onClick={async () => {
-                        setIsTestingWa(true);
-                        setWaTestResult(null);
-                        try {
-                          const res = await onTestWaReminder();
-                          setWaTestResult({ success: res.success && res.sent, message: res.message });
-                        } finally {
-                          setIsTestingWa(false);
-                        }
-                      }}
-                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>{isTestingWa ? 'Menguji Kirim...' : 'Uji Kirim Pengingat Sekarang'}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={isTestingWa}
+                        onClick={async () => {
+                          setIsTestingWa(true);
+                          setTestingWaMode('malam_1900');
+                          setWaTestResult(null);
+                          try {
+                            const res = await onTestWaReminder('malam_1900');
+                            setWaTestResult({ success: res.success && res.sent, message: res.message });
+                          } finally {
+                            setIsTestingWa(false);
+                            setTestingWaMode(null);
+                          }
+                        }}
+                        className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{isTestingWa && testingWaMode === 'malam_1900' ? 'Mengirim...' : 'Uji Malam H-1 (19:00)'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isTestingWa}
+                        onClick={async () => {
+                          setIsTestingWa(true);
+                          setTestingWaMode('pagi_0600');
+                          setWaTestResult(null);
+                          try {
+                            const res = await onTestWaReminder('pagi_0600');
+                            setWaTestResult({ success: res.success && res.sent, message: res.message });
+                          } finally {
+                            setIsTestingWa(false);
+                            setTestingWaMode(null);
+                          }
+                        }}
+                        className="px-3 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{isTestingWa && testingWaMode === 'pagi_0600' ? 'Mengirim...' : 'Uji Pagi (06:00)'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isTestingWa}
+                        onClick={async () => {
+                          setIsTestingWa(true);
+                          setTestingWaMode('belum_absen');
+                          setWaTestResult(null);
+                          try {
+                            const res = await onTestWaReminder('belum_absen');
+                            setWaTestResult({ success: res.success && res.sent, message: res.message });
+                          } finally {
+                            setIsTestingWa(false);
+                            setTestingWaMode(null);
+                          }
+                        }}
+                        className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{isTestingWa && testingWaMode === 'belum_absen' ? 'Mengirim...' : 'Uji Belum Absen (08:30)'}</span>
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

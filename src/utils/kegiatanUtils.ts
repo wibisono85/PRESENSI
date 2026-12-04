@@ -605,6 +605,142 @@ export function buildKegiatanDailyRekapWaMessage(params: {
   return lines.join('\n');
 }
 
+export function buildKegiatanBriefWaMessage(params: {
+  mode: 'malam_1900' | 'pagi_0600';
+  targetDateISO: string;
+  config: KegiatanConfig;
+  panitiaList: KegiatanPanitiaItem[];
+  pengawasList: KegiatanPengawasSlot[];
+  masterList: MasterGuruStaf[];
+  hariLibur?: string[];
+  appPublicUrl?: string;
+}): string {
+  const {
+    mode,
+    targetDateISO,
+    config,
+    panitiaList,
+    pengawasList,
+    masterList,
+    hariLibur,
+    appPublicUrl
+  } = params;
+
+  const tglLabel = formatLongDateIndonesian(targetDateISO);
+  if (isSchoolHolidayDate(targetDateISO, hariLibur)) {
+    return `Tanggal ${tglLabel} adalah hari libur sekolah. Tidak ada jadwal tugas ${config.namaKegiatan}.`;
+  }
+
+  const duties = getDailyKegiatanDuties({
+    tanggalISO: targetDateISO,
+    config,
+    panitiaList,
+    pengawasList,
+    masterList,
+    hariLibur
+  });
+
+  const panitiaDuties = duties.filter((d) => Boolean(d.panitiaInfo));
+  const pengawasDuties = duties.filter((d) => d.pengawasSlots.length > 0);
+  const slotsToday = pengawasList
+    .filter((s) => s.tanggal === targetDateISO)
+    .slice()
+    .sort((a, b) => {
+      if (a.jamKe !== b.jamKe) return a.jamKe - b.jamKe;
+      const na = parseInt(String(a.ruang).replace(/[^0-9]/g, ''), 10) || 999;
+      const nb = parseInt(String(b.ruang).replace(/[^0-9]/g, ''), 10) || 999;
+      if (na !== nb) return na - nb;
+      return String(a.ruang).localeCompare(String(b.ruang), 'id');
+    });
+
+  if (mode === 'malam_1900') {
+    const lines: string[] = [
+      "Assalamu'alaikum Wr. Wb.",
+      `*PENGINGAT JADWAL TUGAS BESOK — ${config.namaKegiatan.toUpperCase()}*`,
+      'SMP Nurul Abror Al-Robbaniyin',
+      `🗓️ Besok: *${tglLabel}*`,
+      ''
+    ];
+
+    if (duties.length === 0) {
+      lines.push(`Belum ada petugas Panitia/Pengawas yang terjadwal untuk ${tglLabel}.`);
+      lines.push("Wassalamu'alaikum Wr. Wb.");
+      return lines.join('\n');
+    }
+
+    if (panitiaDuties.length > 0) {
+      lines.push(`📋 *Panitia Bertugas (Hadir maks. ${config.jamHadirPanitia} WIB):*`);
+      panitiaDuties.forEach((p, idx) => {
+        const jam = p.panitiaInfo?.jamHadirKhusus || config.jamHadirPanitia;
+        lines.push(`${idx + 1}. *${p.nama}* — ${p.panitiaInfo?.jabatanPanitia || 'Panitia'} (${jam} WIB)`);
+      });
+      lines.push('');
+    }
+
+    if (slotsToday.length > 0) {
+      lines.push(`🏫 *Jadwal Pengawas Ruang Besok (Hadir maks. ${config.jamHadirPengawas} WIB):*`);
+      const jamGroups = new Map<number, KegiatanPengawasSlot[]>();
+      for (const s of slotsToday) {
+        if (!jamGroups.has(s.jamKe)) jamGroups.set(s.jamKe, []);
+        jamGroups.get(s.jamKe)!.push(s);
+      }
+      const sortedJams = Array.from(jamGroups.keys()).sort((a, b) => a - b);
+      for (const jamKe of sortedJams) {
+        const list = jamGroups.get(jamKe)!;
+        const first = list[0];
+        lines.push(`• *Jam ${jamKe}* (${first.waktuMulai}–${first.waktuSelesai} WIB):`);
+        for (const s of list) {
+          lines.push(`   - ${s.ruang}: *${s.namaPengawas}* (${s.mataPelajaran})`);
+        }
+      }
+      lines.push('');
+    }
+
+    lines.push('Mohon Bapak/Ibu Panitia & Pengawas mempersiapkan diri malam ini dan hadir tepat waktu sesuai jadwal besok.');
+    lines.push('Apabila besok berhalangan, mohon segera koordinasi dengan Ketua Panitia/Kurikulum atau ajukan melalui Presensi Mandiri.');
+    if (appPublicUrl?.trim()) {
+      lines.push(`🔗 Link Presensi: ${appPublicUrl.trim()}`);
+    }
+    lines.push('');
+    lines.push("Selamat beristirahat. Wassalamu'alaikum Wr. Wb.");
+    return lines.join('\n');
+  }
+
+  // mode === 'pagi_0600' (Pengingat / pendukung pagi hari H)
+  const lines: string[] = [
+    "Assalamu'alaikum Wr. Wb.",
+    `*PENGINGAT PAGI & KESIAPAN TUGAS — ${config.namaKegiatan.toUpperCase()}*`,
+    'SMP Nurul Abror Al-Robbaniyin',
+    `🗓️ Hari Ini: *${tglLabel}*`,
+    '',
+    `⏰ *Batas Kedatangan Hari Ini:*`,
+    `• Panitia (${panitiaDuties.length} org): paling lambat pukul *${config.jamHadirPanitia} WIB*`,
+    `• Pengawas Ruang (${pengawasDuties.length} org): paling lambat pukul *${config.jamHadirPengawas} WIB*`,
+    ''
+  ];
+
+  if (pengawasDuties.length > 0) {
+    lines.push('🏫 *Daftar Pengawas Bertugas Hari Ini:*');
+    pengawasDuties.forEach((p, idx) => {
+      const slotDesc = p.pengawasSlots
+        .slice()
+        .sort((a, b) => a.jamKe - b.jamKe)
+        .map((s) => `J${s.jamKe} ${s.ruang}`)
+        .join(', ');
+      lines.push(`${idx + 1}. *${p.nama}* (${slotDesc})`);
+    });
+    lines.push('');
+  }
+
+  lines.push('Mohon segera bersiap dan jangan lupa melakukan *scan presensi* setibanya di sekolah.');
+  if (appPublicUrl?.trim()) {
+    lines.push(`🔗 Link Presensi: ${appPublicUrl.trim()}`);
+  }
+  lines.push('');
+  lines.push("Selamat bertugas, semoga lancar. Wassalamu'alaikum Wr. Wb.");
+  return lines.join('\n');
+}
+
 /**
  * Parses tab-separated or comma/semicolon-separated exam proctor schedules copied from Excel/Sheets:
  * Expected columns: HARI | TANGGAL (dd/mm/yyyy or yyyy-mm-dd) | JAM | RUANG | MATA PELAJARAN | NAMA | WAKTU (07:30 - 09:00)

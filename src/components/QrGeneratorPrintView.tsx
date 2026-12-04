@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { MasterGuruStaf, AppSettings } from '../types';
 import { getSchoolGateDirectUrl } from '../utils/qrAndGeoUtils';
+import { resolveAppPublicUrl } from '../utils/googleAppsScript';
 import { TeacherIdCard } from './TeacherIdCard';
 import { 
   Printer, 
@@ -31,7 +32,8 @@ export const QrGeneratorPrintView: React.FC<QrGeneratorPrintViewProps> = ({
   const [sideMode, setSideMode] = useState<'front' | 'back' | 'both'>('front');
   const [showCutGuides, setShowCutGuides] = useState<boolean>(true);
 
-  const schoolQrData = getSchoolGateDirectUrl(settings.schoolQrSecret);
+  const publicEntranceUrl = resolveAppPublicUrl(settings.waAppPublicUrl);
+  const schoolQrData = getSchoolGateDirectUrl(settings.schoolQrSecret, publicEntranceUrl);
 
   const filteredTeachers = selectedTeacherFilter === 'all'
     ? masterList
@@ -270,6 +272,9 @@ export const QrGeneratorPrintView: React.FC<QrGeneratorPrintViewProps> = ({
                 <ShieldCheck className="w-4 h-4 text-amber-600" />
                 <span>Kode Titik Gerbang: {settings.schoolQrSecret || 'SMP-NA-PRESENSI-2026'}</span>
               </div>
+              <p className="mt-2 text-xs font-mono font-bold text-[#183153]">
+                {publicEntranceUrl}
+              </p>
             </div>
 
             {/* Instruction Steps for Teachers */}

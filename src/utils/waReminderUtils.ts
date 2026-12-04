@@ -532,3 +532,177 @@ export function buildDailyRekapWaMessage(params: {
 
   return lines.join('\n');
 }
+
+export function buildRegularBriefWaMessage(params: {
+  mode: 'malam_1900' | 'pagi_0600';
+  targetDateISO: string;
+  masterList: MasterGuruStaf[];
+  cutiList: DataCutiRecord[];
+  settings: AppSettings;
+  jadwalList?: JadwalSlot[];
+  appPublicUrl?: string;
+}): string {
+  const { mode, targetDateISO, masterList, cutiList, settings, jadwalList, appPublicUrl } = params;
+  const hari = getHariFromDate(targetDateISO) as HariSekolah;
+  const tglLabel = formatLongDateIndonesian(targetDateISO);
+
+  if (isSchoolHolidayDate(targetDateISO, settings.hariLibur)) {
+    return `Hari ${hari} (${tglLabel}) adalah hari libur sekolah. Tidak ada jadwal KBM.`;
+  }
+
+  const effectiveRoster = buildEffectiveAttendanceRoster(
+    masterList,
+    cutiList,
+    targetDateISO,
+    jadwalList,
+    settings.attendanceRuleOverrides,
+    settings.hariLibur
+  );
+
+  const activeCutiRecords = cutiList.filter((c) => isCutiRecordActiveOnDate(c, targetDateISO));
+  const activeCutiNames = new Set(activeCutiRecords.map((c) => c.nama.trim().toLowerCase()));
+
+  interface ScheduledTeacherItem {
+    nama: string;
+    ringkasan: string;
+    jamMasuk: string;
+    entryMins: number;
+    isSubstitute: boolean;
+    subNote?: string;
+  }
+
+  const guruMengajarList: ScheduledTeacherItem[] = [];
+  let stafWajibCount = 0;
+
+  for (const m of effectiveRoster) {
+    if (!m.nama || !m.nama.trim()) continue;
+    const normName = m.nama.trim().toLowerCase();
+    if (!m.isTempSubstitute && activeCutiNames.has(normName)) continue;
+
+    if (m.isTempSubstitute) {
+      const subText = (m.substitutingFor || [])
+        .map((s) => `${s.guruCutiNama}${s.classNote ? ` (${s.classNote})` : ''}`)
+        .join(', ');
+      const jamMasuk = settings.jamMasukThreshold || '07:25';
+      guruMengajarList.push({
+        nama: m.nama,
+        ringkasan: subText ? `Menggantikan ${subText}` : 'Guru Pengganti Sementara',
+        jamMasuk,
+        entryMins: timeToMinutes(jamMasuk) ?? 445,
+        isSubstitute: true,
+        subNote: subText || undefined
+      });
+      continue;
+    }
+
+    const wajibHadir = isTeacherWajibHadir(
+      m,
+      hari,
+      jadwalList,
+      settings.guruTanpaJadwalWajibHadir,
+      settings.attendanceRuleOverrides
+    );
+    if (!wajibHadir) continue;
+
+    const deadlineInfo = computeTeacherAutoAlpaDeadline(m, hari, settings, jadwalList);
+    const scheduleEval = evaluateTeacherScheduleForDay(
+      m,
+      hari,
+      settings.jamMasukThreshold || '07:25',
+      jadwalList,
+      settings.attendanceRuleOverrides
+    );
+
+    if (scheduleEval.hasTeachingSchedule) {
+      const jamMasuk = deadlineInfo.jamMasukSeharusnya || settings.jamMasukThreshold || '07:25';
+      guruMengajarList.push({
+        nama: m.nama,
+        ringkasan:
+          scheduleEval.ringkasanSesiText && scheduleEval.ringkasanSesiText !== '-'
+            ? scheduleEval.ringkasanSesiText
+            : 'Ada jadwal mengajar',
+        jamMasuk,
+        entryMins: timeToMinutes(jamMasuk) ?? 450,
+        isSubstitute: false
+      });
+    } else if (deadlineInfo.peran !== 'Guru') {
+      stafWajibCount++;
+    }
+  }
+
+  guruMengajarList.sort((a, b) => {
+    if (a.entryMins !== b.entryMins) return a.entryMins - b.entryMins;
+    return a.nama.localeCompare(b.nama, 'id');
+  });
+
+  const stafThreshold = settings.jamMasukThreshold || '07:25';
+
+  if (mode === 'malam_1900') {
+    const lines: string[] = [
+      "Assalamu'alaikum Wr. Wb.",
+      '*PENGINGAT JADWAL MENGAJAR BESOK*',
+      'SMP Nurul Abror Al-Robbaniyin',
+      `🗓️ Besok: *${hari}, ${tglLabel}*`,
+      ''
+    ];
+
+    if (guruMengajarList.length > 0) {
+      lines.push(`📚 *Guru Terjadwal Mengajar Besok (${guruMengajarList.length} org):*`);
+      guruMengajarList.forEach((g, idx) => {
+        const subTag = g.isSubstitute && g.subNote ? ` — _${g.subNote}_` : '';
+        lines.push(`${idx + 1}. *${g.nama}* — ${g.ringkasan} (Masuk ${g.jamMasuk} WIB)${subTag}`);
+      });
+      lines.push('');
+    } else {
+      lines.push('Tidak ada jadwal guru mengajar khusus yang tercatat besok.');
+      lines.push('');
+    }
+
+    if (stafWajibCount > 0) {
+      lines.push(`🏢 *Staf / Struktural / Guru BK (${stafWajibCount} org):* Hadir wajib harian maksimal pukul *${stafThreshold} WIB*.`);
+      lines.push('');
+    }
+
+    lines.push('Mohon mempersiapkan perangkat pembelajaran malam ini. Jika besok berhalangan hadir, silakan ajukan Izin/Sakit & tugas siswa melalui Presensi Mandiri.');
+    if (appPublicUrl?.trim()) {
+      lines.push(`🔗 Link Presensi: ${appPublicUrl.trim()}`);
+    }
+    lines.push('');
+    lines.push("Selamat beristirahat. Wassalamu'alaikum Wr. Wb.");
+    return lines.join('\n');
+  }
+
+  // mode === 'pagi_0600'
+  const morningTeachers = guruMengajarList.filter((g) => g.entryMins <= 480); // <= 08:00 (Jam I-II)
+  const lateSessionTeachers = guruMengajarList.filter((g) => g.entryMins > 480);
+
+  const lines: string[] = [
+    "Assalamu'alaikum Wr. Wb.",
+    '*PENGINGAT PAGI KEHADIRAN GURU & STAF*',
+    'SMP Nurul Abror Al-Robbaniyin',
+    `🗓️ Hari Ini: *${hari}, ${tglLabel}*`,
+    ''
+  ];
+
+  if (stafWajibCount > 0) {
+    lines.push(`🏢 *Staf / Struktural / Guru BK (${stafWajibCount} org):* Batas presensi pukul *${stafThreshold} WIB*.`);
+  }
+  if (morningTeachers.length > 0) {
+    lines.push(`📚 *Guru Mengajar Jam Pertama (${morningTeachers.length} org):*`);
+    morningTeachers.forEach((g, idx) => {
+      lines.push(`${idx + 1}. *${g.nama}* — ${g.ringkasan} (${g.jamMasuk} WIB)`);
+    });
+  }
+  if (lateSessionTeachers.length > 0) {
+    lines.push(`🕒 *Guru Mengajar Sesi Berikutnya (${lateSessionTeachers.length} org):* ${lateSessionTeachers.map((g) => `${g.nama} (${g.jamMasuk})`).join(', ')}`);
+  }
+
+  lines.push('');
+  lines.push('Mohon segera bersiap dan melakukan *scan presensi* setibanya di sekolah sebelum batas waktu masuk.');
+  if (appPublicUrl?.trim()) {
+    lines.push(`🔗 Link Presensi: ${appPublicUrl.trim()}`);
+  }
+  lines.push('');
+  lines.push("Semangat bertugas hari ini! Wassalamu'alaikum Wr. Wb.");
+  return lines.join('\n');
+}

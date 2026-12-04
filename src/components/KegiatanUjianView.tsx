@@ -18,6 +18,7 @@ import {
 } from '../data/officialAsasData';
 import {
   buildKegiatanBelumAbsenWaMessage,
+  buildKegiatanBriefWaMessage,
   buildKegiatanDailyRekapWaMessage,
   computeKegiatanBelumAbsenSummary,
   DailyKegiatanDuty,
@@ -27,7 +28,7 @@ import {
   parsePengawasImportText
 } from '../utils/kegiatanUtils';
 import { formatDateISO, formatLongDateIndonesian, getHariFromDate, isSchoolHolidayDate } from '../utils/dateUtils';
-import { DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus } from '../utils/googleAppsScript';
+import { DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, resolveAppPublicUrl } from '../utils/googleAppsScript';
 import { KopSuratResmi } from './KopSuratResmi';
 import {
   BellRing,
@@ -74,7 +75,11 @@ interface KegiatanUjianViewProps {
   onBatchSaveLogs: (records: KegiatanLogRecord[]) => Promise<{ success: boolean; syncedToSheet: boolean; inserted: number; updated: number; message: string }>;
   onDeleteLog: (id: string) => Promise<{ success: boolean; message: string }>;
   onRunKegiatanAutoAlpa: (targetDate: string, bypassTimeCheck?: boolean) => Promise<{ success: boolean; inserted: number; message: string }>;
-  onSendWaReminder?: (customMessage: string) => Promise<{ success: boolean; sent: boolean; message: string }>;
+  onSendWaReminder?: (
+    customMessage: string,
+    mode?: 'belum_absen' | 'pagi_0600' | 'malam_1900',
+    targetDate?: string
+  ) => Promise<{ success: boolean; sent: boolean; message: string }>;
   onRefreshData: () => Promise<void>;
   onNavigateToSetup?: () => void;
 }
@@ -167,7 +172,7 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
   const [drafts, setDrafts] = useState<Record<string, HarianDraftRow>>({});
   const [isSavingHarian, setIsSavingHarian] = useState<boolean>(false);
   const [isRunningAutoAlpa, setIsRunningAutoAlpa] = useState<boolean>(false);
-  const [waPreviewMode, setWaPreviewMode] = useState<'none' | 'belum' | 'rekap'>('none');
+  const [waPreviewMode, setWaPreviewMode] = useState<'none' | 'malam_1900' | 'pagi_0600' | 'belum' | 'rekap'>('none');
   const [waCopied, setWaCopied] = useState<boolean>(false);
   const [isSendingWa, setIsSendingWa] = useState<boolean>(false);
 
@@ -370,10 +375,32 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
   }, [selectedDate, config, panitiaList, pengawasList, masterList, kegiatanLogs, cutiList, settings.hariLibur]);
 
   const waPreviewText = useMemo(() => {
+    const fallbackUrl = resolveAppPublicUrl(settings.waAppPublicUrl);
+    if (waPreviewMode === 'malam_1900') {
+      return buildKegiatanBriefWaMessage({
+        mode: 'malam_1900',
+        targetDateISO: selectedDate,
+        config,
+        panitiaList,
+        pengawasList,
+        masterList,
+        hariLibur: settings.hariLibur,
+        appPublicUrl: fallbackUrl
+      });
+    }
+    if (waPreviewMode === 'pagi_0600') {
+      return buildKegiatanBriefWaMessage({
+        mode: 'pagi_0600',
+        targetDateISO: selectedDate,
+        config,
+        panitiaList,
+        pengawasList,
+        masterList,
+        hariLibur: settings.hariLibur,
+        appPublicUrl: fallbackUrl
+      });
+    }
     if (waPreviewMode === 'belum') {
-      const fallbackUrl =
-        settings.waAppPublicUrl ||
-        (typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '');
       return buildKegiatanBelumAbsenWaMessage({
         summary: waBelumSummary,
         config,
@@ -389,7 +416,7 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
       });
     }
     return '';
-  }, [waPreviewMode, waBelumSummary, config, settings.waAppPublicUrl, selectedDate, dailyDuties, kegiatanLogs]);
+  }, [waPreviewMode, waBelumSummary, config, panitiaList, pengawasList, masterList, settings.hariLibur, settings.waAppPublicUrl, selectedDate, dailyDuties, kegiatanLogs]);
 
   // --- Handlers: Harian ---
   const updateDraft = (personKey: string, patch: Partial<HarianDraftRow>, batasHadir: string) => {
@@ -568,11 +595,15 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
     } catch {}
   };
 
-  const handleSendWaServer = async (text: string) => {
+  const handleSendWaServer = async (
+    text: string,
+    mode?: 'belum_absen' | 'pagi_0600' | 'malam_1900',
+    targetDate?: string
+  ) => {
     if (!onSendWaReminder) return;
     setIsSendingWa(true);
     try {
-      const res = await onSendWaReminder(text);
+      const res = await onSendWaReminder(text, mode, targetDate);
       setFeedbackBanner({
         type: res.sent ? 'success' : 'warning',
         text: res.message
@@ -1400,9 +1431,31 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-extrabold text-emerald-950">
                     <BellRing className="w-4 h-4 text-emerald-700" />
-                    <span>Bagikan Pengingat / Rekap Harian {config.namaKegiatan} ke Grup WA</span>
+                    <span>Bagikan Pengingat &amp; Rekap {config.namaKegiatan} ke Grup WA</span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setWaPreviewMode((m) => (m === 'malam_1900' ? 'none' : 'malam_1900'))}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        waPreviewMode === 'malam_1900'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-indigo-900 border-indigo-300 hover:bg-indigo-50'
+                      }`}
+                    >
+                      Jadwal Malam 19:00
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWaPreviewMode((m) => (m === 'pagi_0600' ? 'none' : 'pagi_0600'))}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        waPreviewMode === 'pagi_0600'
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-50'
+                      }`}
+                    >
+                      Pengingat Pagi 06:00
+                    </button>
                     <button
                       type="button"
                       onClick={() => setWaPreviewMode((m) => (m === 'belum' ? 'none' : 'belum'))}
@@ -1412,7 +1465,7 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
                           : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100'
                       }`}
                     >
-                      Pengingat Belum Absen ({waBelumSummary.totalBelum})
+                      Belum Absen 08:30 ({waBelumSummary.totalBelum})
                     </button>
                     <button
                       type="button"
@@ -1457,7 +1510,13 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
                         <button
                           type="button"
                           disabled={isSendingWa}
-                          onClick={() => handleSendWaServer(waPreviewText)}
+                          onClick={() => {
+                            const remMode =
+                              waPreviewMode === 'malam_1900' || waPreviewMode === 'pagi_0600'
+                                ? waPreviewMode
+                                : 'belum_absen';
+                            handleSendWaServer(waPreviewText, remMode, selectedDate);
+                          }}
                           className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#2F5597] hover:bg-[#234278] disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
                         >
                           <Send className="w-3.5 h-3.5" />

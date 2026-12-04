@@ -5,7 +5,7 @@ import { minutesToTime, timeToMinutes } from '../utils/timeUtils';
 import { evaluateTeacherScheduleForDay, isTeacherWajibHadir, determineTeacherPeran, getDefaultAlpaStatus } from '../utils/scheduleTimeEvaluator';
 import { computeTeacherAutoAlpaDeadline } from '../utils/autoAlpaUtils';
 import { buildEffectiveAttendanceRoster, isCutiRecordActiveOnDate } from '../utils/cutiUtils';
-import { DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, getStoredSettings } from '../utils/googleAppsScript';
+import { DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, getStoredSettings, resolveAppPublicUrl } from '../utils/googleAppsScript';
 import { buildBelumAbsenWaMessage, computeBelumAbsenWaSummary } from '../utils/waReminderUtils';
 import { DEFAULT_ASAS_CONFIG, OFFICIAL_ASAS_PANITIA, OFFICIAL_ASAS_PENGAWAS } from '../data/officialAsasData';
 import { buildKegiatanBelumAbsenWaMessage, computeKegiatanBelumAbsenSummary, getDailyKegiatanDuties, isKegiatanActiveOnDate } from '../utils/kegiatanUtils';
@@ -115,9 +115,7 @@ export const BelumAbsen: React.FC<BelumAbsenProps> = ({
   }, [masterList, logs, cutiList, effectiveSettings, jadwalList, selectedTanggal]);
 
   const waReminderMessage = useMemo(() => {
-    const fallbackAppUrl =
-      typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
-    const appPublicUrl = effectiveSettings.waAppPublicUrl || fallbackAppUrl;
+    const appPublicUrl = resolveAppPublicUrl(effectiveSettings.waAppPublicUrl);
     if (kegiatanActiveOnDate && kegiatanSummary) {
       return buildKegiatanBelumAbsenWaMessage({
         summary: kegiatanSummary,

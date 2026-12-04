@@ -85,33 +85,39 @@ export function getTeacherQrCode(teacher: MasterGuruStaf): string {
   return `NA-GURU-${cleanNum}`;
 }
 
+export const CANONICAL_APP_URL = 'https://wibisono85.github.io/PRESENSI/';
+
+function normalizeBaseUrlForQuery(customOrigin?: string): string {
+  const candidate = (customOrigin || '').trim();
+  const isPreviewOrLocal =
+    !candidate ||
+    candidate.includes('ais-dev-') ||
+    candidate.includes('ais-pre-') ||
+    candidate.includes('localhost') ||
+    candidate.includes('127.0.0.1');
+  const chosen = isPreviewOrLocal ? CANONICAL_APP_URL : candidate;
+  if (!chosen) return '';
+  if (chosen.endsWith('/') || /\.html?$/i.test(chosen)) return chosen;
+  return `${chosen}/`;
+}
+
 /**
  * Generates the direct URL encoded in QR codes for scanning via Google Search Lens / Phone Camera.
  * When a teacher scans this with Google Lens, it directly opens the browser to confirm attendance!
  */
 export function getTeacherDirectUrl(teacher: MasterGuruStaf, customOrigin?: string): string {
-  let base = customOrigin;
-  if (!base && typeof window !== 'undefined') {
-    base = window.location.origin + window.location.pathname;
-  }
-  if (!base) base = '';
-  const cleanBase = base.replace(/\/+$/, '');
+  const baseWithSlash = normalizeBaseUrlForQuery(customOrigin);
   const code = getTeacherQrCode(teacher);
-  return `${cleanBase}?action=presensi&kode=${encodeURIComponent(code)}&nama=${encodeURIComponent(teacher.nama)}`;
+  return `${baseWithSlash}?action=presensi&kode=${encodeURIComponent(code)}&nama=${encodeURIComponent(teacher.nama)}`;
 }
 
 /**
  * Generates direct URL for School Gate poster scannable with Google Lens.
  */
 export function getSchoolGateDirectUrl(secret: string = DEFAULT_SCHOOL_COORDS.secret, customOrigin?: string): string {
-  let base = customOrigin;
-  if (!base && typeof window !== 'undefined') {
-    base = window.location.origin + window.location.pathname;
-  }
-  if (!base) base = '';
-  const cleanBase = base.replace(/\/+$/, '');
+  const baseWithSlash = normalizeBaseUrlForQuery(customOrigin);
   const token = secret || DEFAULT_SCHOOL_COORDS.secret;
-  return `${cleanBase}?action=gerbang&token=${encodeURIComponent(token)}`;
+  return `${baseWithSlash}?action=gerbang&token=${encodeURIComponent(token)}`;
 }
 
 /**

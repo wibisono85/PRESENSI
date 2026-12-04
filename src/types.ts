@@ -200,6 +200,11 @@ export interface AppSettings {
   whatsappGroupUrl?: string; // Link Grup WhatsApp Resmi Sekolah
   waReminderEnabled?: boolean; // Aktifkan pengingat otomatis pukul 08:30 WIB
   waReminderJam?: string; // Default '08:30'
+  waMorningBriefEnabled?: boolean; // Pengingat pagi hari H (default true, pukul 06:00 WIB)
+  waMorningBriefJam?: string; // Default '06:00'
+  waEveningBriefEnabled?: boolean; // Pengingat malam H-1 jadwal besok (default true, pukul 19:00 WIB)
+  waEveningBriefJam?: string; // Default '19:00'
+  waBriefScope?: 'kegiatan_dan_reguler' | 'kegiatan_saja'; // Cakupan pengingat 06:00 & 19:00
   waGatewayProvider?: 'fonnte' | 'wablas' | 'webhook'; // Provider WA Gateway untuk kirim otomatis di Apps Script
   waGatewayUrl?: string; // URL endpoint gateway (opsional, default Fonnte)
   waGroupId?: string; // ID Grup WA tujuan (mis. 120363xxx@g.us)
