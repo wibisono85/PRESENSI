@@ -213,7 +213,7 @@ export default function App() {
   );
 
   // Initial data loading & periodic sync
-  const loadData = useCallback(async (webAppUrl: string) => {
+  const loadData = useCallback(async (webAppUrl: string): Promise<{ success: boolean; isConnected: boolean; message: string }> => {
     setIsRefreshing(true);
     const res = await fetchRemoteData(webAppUrl);
     setMasterList(res.master);
@@ -258,7 +258,8 @@ export default function App() {
     if (res.waGatewayStatus) {
       setWaGatewayStatus(res.waGatewayStatus);
     }
-    setIsConnected(res.success && !!webAppUrl);
+    const connected = Boolean(res.success && webAppUrl);
+    setIsConnected(connected);
     setIsRefreshing(false);
 
     // Jalankan evaluasi otomatis Tidak Hadir (Auto-Alpa +90 menit) setelah data segar terbaca
@@ -274,6 +275,14 @@ export default function App() {
         currentKegiatanLogs: nextKegiatanLogs
       });
     }
+
+    return {
+      success: connected,
+      isConnected: connected,
+      message: !webAppUrl
+        ? 'URL Google Apps Script Web App belum diatur.'
+        : (res.message || (connected ? 'Koneksi berhasil! Data berhasil dimuat dari Google Sheets.' : 'Gagal terhubung ke Google Sheets.'))
+    };
   }, [runAutoAlpaSync]);
 
   useEffect(() => {
@@ -314,19 +323,34 @@ export default function App() {
   }, [userRole, activeTab]);
 
   // Handler for saving settings (Syncs to Google Sheets backend)
-  const handleSaveSettings = async (newSettings: Partial<AppSettings>) => {
+  const handleSaveSettings = async (
+    newSettings: Partial<AppSettings>
+  ): Promise<{ success: boolean; syncedToSheet: boolean; message: string }> => {
     saveStoredSettings(newSettings);
     const updated = { ...getStoredSettings(), ...settings, ...newSettings };
     setSettings(updated);
-    if (updated.webAppUrl) {
-      await postSaveSettings(updated.webAppUrl, updated);
+    if (!updated.webAppUrl) {
+      setIsConnected(false);
+      return {
+        success: false,
+        syncedToSheet: false,
+        message: 'URL Google Apps Script Web App belum diatur. Pengaturan baru tersimpan di browser ini saja.'
+      };
     }
+    const res = await postSaveSettings(updated.webAppUrl, updated);
+    if (res.syncedToSheet) {
+      setIsConnected(true);
+    }
+    return res;
   };
 
   // Handler for submitting single attendance log (Realtime)
   const handleSaveLog = async (newLog: LogPresensi) => {
     const res = await postNewLog(settings.webAppUrl, newLog);
     setLogs(getLocalLogs());
+    if (res.syncedToSheet) {
+      setIsConnected(true);
+    }
     return res;
   };
 
@@ -787,6 +811,7 @@ export default function App() {
             cutiList={cutiList}
             settings={settings}
             isAdmin={isAdmin}
+            isConnected={isConnected}
             jadwalList={jadwalList}
             kegiatanPanitia={kegiatanPanitia}
             kegiatanJadwal={kegiatanJadwal}
@@ -969,7 +994,14 @@ export default function App() {
           <AppsScriptSetup
             settings={settings}
             onSaveSettings={handleSaveSettings}
-            onTestConnection={() => loadData(settings.webAppUrl)}
+            onTestConnection={async (targetUrl?: string) => {
+              const urlToTest = (targetUrl || settings.webAppUrl || '').trim();
+              if (urlToTest && urlToTest !== settings.webAppUrl) {
+                saveStoredSettings({ webAppUrl: urlToTest });
+                setSettings((prev) => ({ ...prev, webAppUrl: urlToTest }));
+              }
+              return loadData(urlToTest);
+            }}
             onSeedMasterData={handleSeedMaster}
             onTestWaReminder={(mode) => handleSendWaReminder(undefined, true, mode)}
             waGatewayStatus={waGatewayStatus}

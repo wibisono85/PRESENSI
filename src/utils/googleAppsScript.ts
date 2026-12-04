@@ -3933,8 +3933,11 @@ export function normalizeMasterGuruStaf(rawList: MasterGuruStaf[]): MasterGuruSt
   return result;
 }
 
-export const DEFAULT_WEB_APP_URL = ((import.meta as any).env?.VITE_WEB_APP_URL as string) || '';
-export const DEFAULT_SHEET_URL = ((import.meta as any).env?.VITE_SHEET_URL as string) || '';
+export const EMBEDDED_SCHOOL_WEB_APP_URL =
+  'https://script.google.com/macros/s/AKfycbxanzklAO_XqaPzW69abtrrxtk10fsDivr6VF9xgeDUnF1ZWVlw7D0_ijDyOnAQregD/exec';
+export const DEFAULT_WEB_APP_URL =
+  (((import.meta as any).env?.VITE_WEB_APP_URL as string) || '').trim() || EMBEDDED_SCHOOL_WEB_APP_URL;
+export const DEFAULT_SHEET_URL = (((import.meta as any).env?.VITE_SHEET_URL as string) || '').trim();
 
 export function getStoredSettings(): AppSettings {
   if (typeof window !== 'undefined') {
@@ -3957,8 +3960,11 @@ export function getStoredSettings(): AppSettings {
     }
   }
 
-  const webAppUrl = localStorage.getItem(STORAGE_KEY_WEB_APP) || DEFAULT_WEB_APP_URL;
-  const sheetUrl = localStorage.getItem(STORAGE_KEY_SHEET_URL) || DEFAULT_SHEET_URL;
+  const storedWebApp = (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_WEB_APP) || '' : '').trim();
+  const webAppUrl = storedWebApp && storedWebApp.startsWith('https://script.google.com/')
+    ? storedWebApp
+    : DEFAULT_WEB_APP_URL;
+  const sheetUrl = (typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_SHEET_URL) || '' : '').trim() || DEFAULT_SHEET_URL;
   const jamMasukThreshold = localStorage.getItem(STORAGE_KEY_THRESHOLD) || '07:25';
   const guruToleransiMenit = parseInt(localStorage.getItem(STORAGE_KEY_GURU_TOLERANSI) || '0', 10);
   const guruTanpaJadwalWajibHadir = localStorage.getItem(STORAGE_KEY_GURU_TANPA_JADWAL) === 'true';
@@ -4725,6 +4731,10 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         httpStatus: res.status
       };
     } else {
+      const isHtml = /^\s*</.test(rawText);
+      const errMsg = isHtml
+        ? 'Google Apps Script mengembalikan halaman HTML/login Google. Pastikan Web App di-deploy dengan "Execute as: Me" dan "Who has access: Anyone (Siapa saja)".'
+        : (json?.message || `Gagal mengambil data dari Google Apps Script (HTTP ${res.status}).`);
       return {
         success: false,
         httpStatus: res.status,
@@ -4739,7 +4749,7 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         kegiatanLogs: getLocalKegiatanLogs(),
         hasRemoteKegiatanSheet: false,
         jadwal: getLocalJadwal(),
-        message: json?.message || `Gagal mengambil data dari Google Apps Script (HTTP ${res.status}).`
+        message: errMsg
       };
     }
   } catch (err: any) {
@@ -4768,12 +4778,16 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
 export async function postSaveSettings(
   webAppUrl: string,
   settings: Partial<AppSettings>
-): Promise<{ success: boolean; message: string }> {
+): Promise<{ success: boolean; syncedToSheet: boolean; message: string }> {
   // Always update local storage first
   saveStoredSettings(settings);
 
   if (!webAppUrl) {
-    return { success: true, message: 'Pengaturan disimpan secara lokal (Mode Demo).' };
+    return {
+      success: false,
+      syncedToSheet: false,
+      message: 'URL Google Apps Script Web App belum diatur. Pengaturan baru tersimpan di browser ini saja.'
+    };
   }
 
   try {
@@ -4786,15 +4800,33 @@ export async function postSaveSettings(
         settings
       })
     });
-    const json = await res.json();
+    const rawText = await res.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(rawText);
+    } catch {}
+
+    if (res.ok && json && json.status === 'success') {
+      return {
+        success: true,
+        syncedToSheet: true,
+        message: json.message || 'Pengaturan berhasil disimpan & tersinkron ke Google Sheets.'
+      };
+    }
+
+    const isHtml = /^\s*</.test(rawText);
     return {
-      success: json.status === 'success',
-      message: json.message || 'Pengaturan berhasil disimpan di Google Sheets.'
+      success: false,
+      syncedToSheet: false,
+      message: isHtml
+        ? 'Pengaturan tersimpan di browser, tetapi GAGAL ke Google Sheets karena Apps Script meminta login Google. Pastikan Deploy disetel "Execute as: Me" & "Who has access: Anyone".'
+        : `Pengaturan tersimpan di browser, tetapi gagal sync ke Google Sheets (${json?.message || `HTTP ${res.status}`}).`
     };
   } catch (e: any) {
     return {
       success: false,
-      message: 'Gagal menyimpan ke Google Sheets: ' + (e.message || 'Error jaringan') + '. Tersimpan secara lokal.'
+      syncedToSheet: false,
+      message: 'Pengaturan tersimpan di browser, tetapi GAGAL terhubung ke Google Sheets: ' + (e.message || 'Error jaringan / CORS')
     };
   }
 }
@@ -4805,7 +4837,7 @@ export async function postSaveSettings(
 export async function postNewLog(
   webAppUrl: string,
   newLog: LogPresensi
-): Promise<{ success: boolean; message: string; id?: string }> {
+): Promise<{ success: boolean; syncedToSheet: boolean; message: string; id?: string }> {
   const currentLogs = getLocalLogs();
   const newKey = `${newLog.nama.trim().toLowerCase()}_${newLog.tanggal.trim()}`;
   const updatedLogs = [newLog, ...currentLogs.filter(l => {
@@ -4816,8 +4848,9 @@ export async function postNewLog(
 
   if (!webAppUrl) {
     return {
-      success: true,
-      message: `Presensi ${newLog.nama} jam ${newLog.jamDatang} tersimpan (Mode Demo Lokal).`,
+      success: false,
+      syncedToSheet: false,
+      message: `Presensi ${newLog.nama} jam ${newLog.jamDatang} baru tersimpan di HP/browser ini (URL Google Apps Script belum terhubung).`,
       id: newLog.id
     };
   }
@@ -4846,18 +4879,24 @@ export async function postNewLog(
     if (res.ok && json && json.status === 'success') {
       return {
         success: true,
+        syncedToSheet: true,
         message: json.message || `Presensi ${newLog.nama} jam ${newLog.jamDatang} tersimpan ke Google Sheets.`,
         id: json.id || newLog.id
       };
     } else {
+      const isHtml = /^\s*</.test(rawText);
       return {
         success: false,
-        message: `Gagal simpan ke Google Sheet (HTTP ${res.status}): ${json?.message || 'Response tidak valid'}. Tersimpan di browser.`
+        syncedToSheet: false,
+        message: isHtml
+          ? 'Tersimpan di HP/browser, tetapi GAGAL masuk ke Google Sheets karena Apps Script meminta login. Pastikan Deploy disetel "Execute as: Me" & "Who has access: Anyone".'
+          : `Gagal simpan ke Google Sheet (HTTP ${res.status}): ${json?.message || 'Response tidak valid'}. Tersimpan di browser.`
       };
     }
   } catch (err: any) {
     return {
       success: false,
+      syncedToSheet: false,
       message: `Gagal sync ke Google Sheets (${err.message || 'Koneksi Error'}). Tersimpan di browser.`
     };
   }

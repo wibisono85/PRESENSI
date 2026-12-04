@@ -68,7 +68,7 @@ interface KegiatanUjianViewProps {
   hasRemoteKegiatanSheet: boolean;
   isAdmin: boolean;
   waGatewayStatus?: WaGatewayStatus;
-  onSaveSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
+  onSaveSettings: (newSettings: Partial<AppSettings>) => Promise<{ success: boolean; syncedToSheet: boolean; message: string } | void>;
   onSavePanitia: (records: KegiatanPanitiaItem[]) => Promise<{ success: boolean; syncedToSheet: boolean; needsScriptUpdate?: boolean; message: string }>;
   onSaveJadwal: (records: KegiatanPengawasSlot[]) => Promise<{ success: boolean; syncedToSheet: boolean; needsScriptUpdate?: boolean; message: string }>;
   onSaveLog: (record: KegiatanLogRecord) => Promise<{ success: boolean; syncedToSheet: boolean; message: string; id?: string }>;
@@ -1171,11 +1171,18 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
     e.preventDefault();
     setIsSavingConfig(true);
     try {
-      await onSaveSettings({ kegiatanConfig: configDraft });
-      setFeedbackBanner({
-        type: 'success',
-        text: `Pengaturan Mode Kegiatan "${configDraft.namaKegiatan}" berhasil disimpan.`
-      });
+      const saveRes = await onSaveSettings({ kegiatanConfig: configDraft });
+      if (saveRes && !saveRes.syncedToSheet) {
+        setFeedbackBanner({
+          type: 'warning',
+          text: saveRes.message || `Pengaturan Mode Kegiatan "${configDraft.namaKegiatan}" tersimpan di browser ini saja (gagal sinkron ke Google Sheets).`
+        });
+      } else {
+        setFeedbackBanner({
+          type: 'success',
+          text: `Pengaturan Mode Kegiatan "${configDraft.namaKegiatan}" berhasil disimpan & tersinkron ke Google Sheets.`
+        });
+      }
     } finally {
       setIsSavingConfig(false);
     }
@@ -1184,13 +1191,14 @@ export const KegiatanUjianView: React.FC<KegiatanUjianViewProps> = ({
   const handleSyncAllToSheets = async () => {
     setIsSyncingAllToSheets(true);
     try {
-      await onSaveSettings({ kegiatanConfig: configDraft });
+      const sRes = await onSaveSettings({ kegiatanConfig: configDraft });
       const r1 = await onSavePanitia(panitiaList);
       const r2 = await onSaveJadwal(pengawasList);
       await onRefreshData();
+      const cfgOk = !sRes || sRes.syncedToSheet;
       setFeedbackBanner({
-        type: r1.syncedToSheet && r2.syncedToSheet ? 'success' : 'warning',
-        text: `Sinkronisasi Kegiatan selesai: Panitia (${panitiaList.length} org) -> ${r1.message} | Jadwal Pengawas (${pengawasList.length} slot) -> ${r2.message}`
+        type: cfgOk && r1.syncedToSheet && r2.syncedToSheet ? 'success' : 'warning',
+        text: `Sinkronisasi Kegiatan selesai: Pengaturan (${cfgOk ? 'OK' : sRes?.message}) | Panitia (${panitiaList.length} org) -> ${r1.message} | Jadwal Pengawas (${pengawasList.length} slot) -> ${r2.message}`
       });
     } finally {
       setIsSyncingAllToSheets(false);

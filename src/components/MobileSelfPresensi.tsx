@@ -75,10 +75,11 @@ interface MobileSelfPresensiProps {
   cutiList?: DataCutiRecord[];
   settings: AppSettings;
   isAdmin?: boolean;
+  isConnected?: boolean;
   selectedTeacherName: string;
   onSelectTeacherName: (nama: string) => void;
-  onSaveLog: (log: LogPresensi) => Promise<{ success: boolean; message: string; id?: string }>;
-  onSaveSettings?: (settings: Partial<AppSettings>) => Promise<void>;
+  onSaveLog: (log: LogPresensi) => Promise<{ success: boolean; syncedToSheet?: boolean; message: string; id?: string }>;
+  onSaveSettings?: (settings: Partial<AppSettings>) => Promise<{ success: boolean; syncedToSheet: boolean; message: string } | void>;
   onOpenGpsSettings?: () => void;
   jadwalList?: JadwalSlot[];
   kegiatanActiveToday?: boolean;
@@ -93,6 +94,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
   cutiList = [],
   settings,
   isAdmin = false,
+  isConnected = false,
   selectedTeacherName,
   onSelectTeacherName,
   onSaveLog,
@@ -801,13 +803,13 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       setIsSubmitting(false);
       setIsScannerOpen(false);
 
-      if (res.success) {
+      if (res.success && res.syncedToSheet) {
         recordDeviceLock(todayISO, teacher.nama);
         playSuccessChime();
         setResultModal({
           status: 'success',
           title: kegEval.status === 'Tepat Waktu' ? `Presensi ${kegiatanDuty.peranKegiatan} Berhasil!` : `Presensi ${kegiatanDuty.peranKegiatan} (Terlambat)`,
-          message: `Kehadiran ${kegiatanDuty.nama} (${settings.kegiatanConfig.namaKegiatan}) tercatat dengan batas ${kegiatanDuty.batasHadir} WIB.`,
+          message: `Kehadiran ${kegiatanDuty.nama} (${settings.kegiatanConfig.namaKegiatan}) tercatat & tersinkron ke Google Sheets dengan batas ${kegiatanDuty.batasHadir} WIB.`,
           jam: jamSekarang,
           statusPresensi: kegEval.status
         });
@@ -815,8 +817,8 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
         playErrorBeep();
         setResultModal({
           status: 'warning',
-          title: 'Tersimpan Offline',
-          message: res.message || 'Presensi kegiatan disimpan di HP dan akan disinkronkan saat terhubung internet.',
+          title: 'Tersimpan di HP (Belum Masuk Sheets)',
+          message: res.message || 'Presensi kegiatan tersimpan di HP ini, namun gagal tersinkron ke Google Sheets.',
           jam: jamSekarang,
           statusPresensi: kegEval.status
         });
@@ -866,13 +868,13 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
     setIsSubmitting(false);
     setIsScannerOpen(false);
 
-    if (res.success) {
+    if (res.success && res.syncedToSheet !== false) {
       recordDeviceLock(todayISO, teacher.nama);
       playSuccessChime();
       setResultModal({
         status: 'success',
         title: status === 'Tepat Waktu' ? 'Presensi Berhasil!' : 'Presensi Berhasil (Terlambat)',
-        message: `Kehadiran atas nama ${teacher.nama} telah dicatat ke sistem dan tersinkronisasi.`,
+        message: `Kehadiran atas nama ${teacher.nama} telah dicatat dan tersinkronisasi ke Google Sheets.`,
         jam: jamSekarang,
         statusPresensi: status
       });
@@ -880,8 +882,8 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       playErrorBeep();
       setResultModal({
         status: 'warning',
-        title: 'Tersimpan Offline',
-        message: res.message || 'Presensi disimpan di HP dan akan otomatis disinkronkan saat terhubung internet.',
+        title: 'Tersimpan di HP (Belum Masuk Sheets)',
+        message: res.message || 'Presensi baru tersimpan di HP ini dan belum masuk ke Google Sheets.',
         jam: jamSekarang,
         statusPresensi: status
       });
@@ -1964,9 +1966,15 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                 </div>
               )}
 
-              <p className="text-[11px] text-emerald-600 mt-2">
-                Data kehadiran Anda sudah tersinkronisasi ke Google Sheets sekolah.
-              </p>
+              {settings.webAppUrl && isConnected ? (
+                <p className="text-[11px] text-emerald-600 mt-2">
+                  Data kehadiran Anda sudah tersinkronisasi ke Google Sheets sekolah.
+                </p>
+              ) : (
+                <p className="text-[11px] text-amber-700 font-semibold mt-2">
+                  Perhatian: Koneksi ke Google Sheets sedang tidak aktif/gagal. Pastikan jaringan internet stabil atau cek status di Pengaturan Admin.
+                </p>
+              )}
             </div>
           )
         ) : (

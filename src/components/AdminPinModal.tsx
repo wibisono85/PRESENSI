@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Lock, KeyRound, ShieldCheck, X, AlertCircle, Loader2, Link as LinkIcon } from 'lucide-react';
-import { verifyPinRemote } from '../utils/googleAppsScript';
+import { DEFAULT_WEB_APP_URL, verifyPinRemote } from '../utils/googleAppsScript';
 
 interface AdminPinModalProps {
   isOpen: boolean;
@@ -119,8 +119,17 @@ export const AdminPinModal: React.FC<AdminPinModalProps> = ({
                 className="w-full px-3 py-2 bg-white border border-blue-300 rounded-lg text-xs font-mono text-slate-800 focus:ring-2 focus:ring-[#2F5597] focus:outline-none disabled:opacity-50"
               />
               <p className="text-[10.5px] text-blue-900 leading-relaxed">
-                Pada GitHub Pages baru, URL server belum terbaca jika <code className="font-mono font-bold bg-blue-100 px-1 rounded">VITE_WEB_APP_URL</code> belum diisi di <strong>GitHub Settings &rarr; Secrets and variables &rarr; Actions &rarr; Variables</strong>. Tempel URL Web App di sini agar langsung tersinkron.
+                URL server resmi sekolah sudah tertanam otomatis. Anda hanya perlu mengubahnya jika memindahkan deployment Google Apps Script ke alamat baru.
               </p>
+              {urlInput.trim() !== DEFAULT_WEB_APP_URL && (
+                <button
+                  type="button"
+                  onClick={() => setUrlInput(DEFAULT_WEB_APP_URL)}
+                  className="text-[11px] font-bold text-blue-800 underline hover:text-blue-950"
+                >
+                  Pakai URL Default Sekolah
+                </button>
+              )}
             </div>
           ) : (
             <div className="flex items-center justify-between px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px]">

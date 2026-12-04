@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { APPS_SCRIPT_CODE, DEFAULT_APP_PUBLIC_URL, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, installAutoTriggersRemote, resolveAppPublicUrl } from '../utils/googleAppsScript';
+import { APPS_SCRIPT_CODE, DEFAULT_APP_PUBLIC_URL, DEFAULT_WEB_APP_URL, DEFAULT_WHATSAPP_GROUP_URL, WaGatewayStatus, installAutoTriggersRemote, resolveAppPublicUrl } from '../utils/googleAppsScript';
 import { DEFAULT_SCHOOL_COORDS } from '../utils/qrAndGeoUtils';
 import { resolveTeacherAttendanceRule } from '../utils/scheduleTimeEvaluator';
 import { formatLongDateIndonesian, normalizeHolidayDates } from '../utils/dateUtils';
@@ -35,8 +35,8 @@ import {
 
 interface AppsScriptSetupProps {
   settings: AppSettings;
-  onSaveSettings: (newSettings: Partial<AppSettings>) => void;
-  onTestConnection: () => Promise<void>;
+  onSaveSettings: (newSettings: Partial<AppSettings>) => Promise<{ success: boolean; syncedToSheet: boolean; message: string }>;
+  onTestConnection: (targetUrl?: string) => Promise<{ success: boolean; isConnected: boolean; message: string }>;
   onSeedMasterData: () => Promise<{ success: boolean; message: string }>;
   onTestWaReminder?: (mode?: 'belum_absen' | 'pagi_0600' | 'malam_1900') => Promise<{ success: boolean; sent: boolean; message: string }>;
   waGatewayStatus?: WaGatewayStatus;
@@ -208,7 +208,7 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
     }
 
     try {
-      await onSaveSettings({
+      const saveRes = await onSaveSettings({
         webAppUrl: webAppUrl.trim(),
         sheetUrl: sheetUrl.trim(),
         jamMasukThreshold: threshold.trim(),
@@ -244,10 +244,17 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
         waGroupId: waGroupId.trim(),
         waAppPublicUrl: waAppPublicUrl.trim()
       });
-      setTestResult({
-        success: true,
-        message: 'Pengaturan, Titik GPS Sekolah, Kebijakan Kehadiran, Kuota, dan Pengingat WA berhasil tersimpan & tersinkronisasi ke Google Sheets!'
-      });
+      if (saveRes && saveRes.syncedToSheet) {
+        setTestResult({
+          success: true,
+          message: 'Pengaturan, Titik GPS Sekolah, Kebijakan Kehadiran, Kuota, dan Pengingat WA berhasil tersimpan & tersinkronisasi ke Google Sheets!'
+        });
+      } else {
+        setTestResult({
+          success: false,
+          message: saveRes?.message || 'Pengaturan tersimpan di browser ini saja, tetapi gagal tersinkronisasi ke Google Sheets.'
+        });
+      }
     } catch (err: any) {
       setTestResult({
         success: false,
@@ -260,12 +267,17 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
     setIsTesting(true);
     setTestResult(null);
     try {
-      await onTestConnection();
-      setTestResult({ success: true, message: 'Koneksi berhasil! Google Apps Script siap digunakan.' });
+      const connRes = await onTestConnection(webAppUrl.trim());
+      setTestResult({
+        success: connRes.success,
+        message: connRes.success
+          ? 'Koneksi berhasil! Data berhasil dimuat & Google Apps Script siap digunakan.'
+          : (connRes.message || 'Koneksi gagal. Pastikan URL benar dan di-deploy dengan opsi "Execute as: Me" & "Who has access: Anyone (Siapa saja)".')
+      });
     } catch (err: any) {
       setTestResult({
         success: false,
-        message: 'Koneksi gagal. Pastikan URL benar dan di-deploy dengan opsi "Siapa Saja" (Anyone).'
+        message: 'Koneksi gagal: ' + (err?.message || 'Pastikan URL benar dan di-deploy dengan opsi "Siapa Saja" (Anyone).')
       });
     } finally {
       setIsTesting(false);
@@ -396,13 +408,29 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
             </p>
             <div className="mt-2.5 p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl text-[11px] text-indigo-950 space-y-1.5">
               <p className="font-bold">
-                Agar GitHub Pages &amp; semua HP guru otomatis terhubung ke database sekolah:
+                URL Google Apps Script resmi sekolah sudah tertanam otomatis di aplikasi:
               </p>
               <p className="leading-relaxed">
-                Tambahkan <strong>Repository Variables</strong> di GitHub (<strong>Settings &rarr; Secrets and variables &rarr; Actions &rarr; tab Variables</strong>) dengan nama <code className="font-mono font-bold bg-indigo-100 px-1 rounded">VITE_WEB_APP_URL</code> (isi dengan URL Web App di atas) dan opsional <code className="font-mono font-bold bg-indigo-100 px-1 rounded">VITE_SHEET_URL</code>, lalu jalankan ulang GitHub Action.
+                Semua perangkat guru dan halaman <code className="font-mono font-bold bg-indigo-100 px-1 rounded">{DEFAULT_APP_PUBLIC_URL}</code> langsung terhubung ke server sekolah tanpa perlu menempel URL lagi. Pastikan Web App di Google Apps Script selalu di-deploy dengan <strong>Execute as: Me (Saya)</strong> dan <strong>Who has access: Anyone (Siapa saja)</strong>.
               </p>
               {typeof window !== 'undefined' && (
                 <div className="pt-1 flex flex-wrap items-center gap-2">
+                  {webAppUrl.trim() !== DEFAULT_WEB_APP_URL && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWebAppUrl(DEFAULT_WEB_APP_URL);
+                        setTestResult({
+                          success: true,
+                          message: 'URL Web App dikembalikan ke URL default resmi sekolah. Klik "Uji Koneksi Backend" atau "Simpan Pengaturan".'
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[11px] transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Pakai URL Default Sekolah</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -428,7 +456,7 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                         navigator.clipboard.writeText(shareUrl);
                         setTestResult({
                           success: true,
-                          message: 'Tautan cepat HP guru (?webAppUrl=...) berhasil disalin! Bagikan link ini agar perangkat guru otomatis sinkron ke Google Sheets.'
+                          message: 'Tautan cepat HP guru (?webAppUrl=...) berhasil disalin!'
                         });
                       }}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg font-bold text-[11px] transition cursor-pointer"
@@ -1214,7 +1242,7 @@ export const AppsScriptSetup: React.FC<AppsScriptSetupProps> = ({
                           const res = await installAutoTriggersRemote(webAppUrl.trim());
                           setWaTestResult({ success: res.success, message: res.message });
                           if (res.success) {
-                            await onTestConnection();
+                            await onTestConnection(webAppUrl.trim());
                           }
                         } finally {
                           setIsInstallingTriggers(false);

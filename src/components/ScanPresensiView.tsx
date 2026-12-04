@@ -58,9 +58,10 @@ interface ScanPresensiViewProps {
   cutiList?: DataCutiRecord[];
   settings: AppSettings;
   isAdmin: boolean;
+  isConnected?: boolean;
   jadwalList?: JadwalSlot[];
-  onSaveLog: (log: LogPresensi) => Promise<{ success: boolean; message: string; id?: string }>;
-  onSaveSettings: (settings: Partial<AppSettings>) => Promise<void>;
+  onSaveLog: (log: LogPresensi) => Promise<{ success: boolean; syncedToSheet?: boolean; message: string; id?: string }>;
+  onSaveSettings: (settings: Partial<AppSettings>) => Promise<{ success: boolean; syncedToSheet: boolean; message: string } | void>;
   onOpenPinModal: () => void;
   kegiatanPanitia?: KegiatanPanitiaItem[];
   kegiatanJadwal?: KegiatanPengawasSlot[];
@@ -74,6 +75,7 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
   cutiList = [],
   settings,
   isAdmin,
+  isConnected = false,
   jadwalList,
   onSaveLog,
   onSaveSettings,
@@ -347,7 +349,7 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
     }
 
     setIsSavingGps(true);
-    await onSaveSettings({
+    const saveRes = await onSaveSettings({
       schoolLatitude: lat,
       schoolLongitude: lng,
       schoolRadiusMeters: tempRadius,
@@ -356,7 +358,11 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
       requireDeviceLock: tempRequireDeviceLock
     });
     setIsSavingGps(false);
-    alert('Pengaturan GPS & Titik Sekolah berhasil disimpan ke Database Cloud / Google Sheets!');
+    if (saveRes && !saveRes.syncedToSheet) {
+      alert(saveRes.message || 'Pengaturan GPS tersimpan di browser ini, tetapi gagal tersinkron ke Google Sheets.');
+    } else {
+      alert('Pengaturan GPS & Titik Sekolah berhasil disimpan & tersinkron ke Google Sheets!');
+    }
   };
 
   const handleResetToOfficialSchoolCoords = () => {
@@ -473,6 +479,7 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
           cutiList={cutiList}
           settings={settings}
           isAdmin={isAdmin}
+          isConnected={isConnected}
           selectedTeacherName={selectedTeacherName}
           onSelectTeacherName={setSelectedTeacherName}
           onSaveLog={onSaveLog}
