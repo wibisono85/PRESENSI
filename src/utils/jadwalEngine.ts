@@ -266,6 +266,17 @@ export function getActiveTerm(
   if (y && s) {
     return { tahunAjaran: y, semester: s };
   }
+  if (typeof window !== 'undefined') {
+    try {
+      const storedYear = (localStorage.getItem('smp_nurul_abror_jadwal_tahun_ajaran') || '').trim();
+      const storedSem = (localStorage.getItem('smp_nurul_abror_jadwal_semester') || '').trim();
+      if (storedYear && storedSem) {
+        return { tahunAjaran: storedYear, semester: storedSem };
+      }
+    } catch (e) {
+      // ignore storage errors
+    }
+  }
   if (jadwal && Array.isArray(jadwal) && jadwal.length > 0) {
     for (const slot of jadwal) {
       if (slot.tahunAjaran && slot.semester) {
@@ -281,7 +292,7 @@ export function getActiveTerm(
 
 /**
  * Filters schedule slots strictly to the active term.
- * If term is not set, uses the first term in data; if data is empty, falls back to official slots.
+ * If term is not set, uses the active term from settings or first term in data; if data is empty, falls back to official slots.
  */
 export function filterActiveTermSlots(
   jadwal?: JadwalSlot[],
@@ -305,7 +316,23 @@ export function filterActiveTermSlots(
     );
   });
 
-  return filtered.length > 0 ? filtered : slotsDariOfficial();
+  if (filtered.length > 0) {
+    return filtered;
+  }
+
+  // Fallback safely if requested term has no slots yet in remote source
+  const firstSlot = source.find((s) => Boolean(s.tahunAjaran && s.semester));
+  if (firstSlot) {
+    const fallbackTermRows = source.filter((slot) => {
+      return (
+        (slot.tahunAjaran || '').trim().toLowerCase() === (firstSlot.tahunAjaran || '').trim().toLowerCase() &&
+        (slot.semester || '').trim().toLowerCase() === (firstSlot.semester || '').trim().toLowerCase()
+      );
+    });
+    if (fallbackTermRows.length > 0) return fallbackTermRows;
+  }
+
+  return slotsDariOfficial();
 }
 
 export const KELOMPOK_PUTRA = [

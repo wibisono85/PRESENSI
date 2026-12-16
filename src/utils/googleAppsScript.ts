@@ -497,7 +497,7 @@ function doPost(e) {
       }
 
       try {
-        var jadwalSheet = findSheetFlexible(ss, ['Jadwal_Pelajaran', 'Jadwal Pelajaran', 'Jadwal'], ['jadwal']);
+        var jadwalSheet = findJadwalPelajaranSheetGs(ss);
         if (!jadwalSheet) {
           jadwalSheet = ss.insertSheet('Jadwal_Pelajaran');
         }
@@ -647,10 +647,16 @@ function doPost(e) {
           catatan || '-'
         ]);
 
+        var syncInfo = sinkronkanJadwalKeMasterGuru(ss);
+        var syncNote = (syncInfo && syncInfo.updatedRows > 0)
+          ? ' Master_Guru_Staf otomatis diperbarui (' + syncInfo.updatedRows + ' guru).'
+          : '';
+
         return createJsonResponse({
           status: 'success',
-          message: 'Jadwal Pelajaran berhasil disimpan (' + rows.length + ' baris untuk ' + tahunAjaran + ' ' + semester + '). Baris lama diarsipkan ke Jadwal_Riwayat.',
-          count: rows.length
+          message: 'Jadwal Pelajaran berhasil disimpan (' + rows.length + ' baris untuk ' + tahunAjaran + ' ' + semester + '). Baris lama diarsipkan ke Jadwal_Riwayat.' + syncNote,
+          count: rows.length,
+          masterSync: syncInfo
         });
       } finally {
         lock.releaseLock();
@@ -709,10 +715,13 @@ function doPost(e) {
         settingsSheet.appendRow(['jadwalSemester', "'" + sem]);
       }
 
+      var syncAktifInfo = sinkronkanJadwalKeMasterGuru(ss, thn, sem);
+
       return createJsonResponse({
         status: 'success',
-        message: 'Term aktif jadwal berhasil diatur ke ' + thn + ' ' + sem + '.',
-        jadwalAktif: { tahunAjaran: thn, semester: sem }
+        message: 'Term aktif jadwal berhasil diatur ke ' + thn + ' ' + sem + '.' + (syncAktifInfo && syncAktifInfo.updatedRows > 0 ? (' Master_Guru_Staf otomatis disesuaikan (' + syncAktifInfo.updatedRows + ' guru).') : ''),
+        jadwalAktif: { tahunAjaran: thn, semester: sem },
+        masterSync: syncAktifInfo
       });
     } else if (action === 'saveSettings') {
       var newSettings = payload.settings || payload.data || {};
@@ -747,6 +756,13 @@ function doPost(e) {
             settingsSheet.appendRow([key, val]);
           }
         }
+      }
+      if (newSettings.jadwalTahunAjaran || newSettings.jadwalSemester) {
+        sinkronkanJadwalKeMasterGuru(
+          ss,
+          newSettings.jadwalTahunAjaran ? String(newSettings.jadwalTahunAjaran).trim() : '',
+          newSettings.jadwalSemester ? String(newSettings.jadwalSemester).trim() : ''
+        );
       }
       return createJsonResponse({ status: 'success', message: 'Pengaturan berhasil disimpan di Google Sheets.' });
     } else if (action === 'saveCuti') {
@@ -1345,6 +1361,7 @@ function setupDanCekDatabase() {
     throw new Error('Spreadsheet aktif tidak ditemukan. Buka Apps Script melalui Google Sheet: Ekstensi > Apps Script.');
   }
   ensureSheets(ss);
+  var syncRes = sinkronkanJadwalKeMasterGuru(ss);
   var cutiList = getCutiData(ss);
   var spList = getSpData(ss);
   var logList = getLogData(ss);
@@ -1353,11 +1370,13 @@ function setupDanCekDatabase() {
   Logger.log('Jumlah Log_Presensi: ' + logList.length);
   Logger.log('Jumlah Data_Cuti: ' + cutiList.length);
   Logger.log('Jumlah Data_SP: ' + spList.length);
+  Logger.log('Sinkron Jadwal -> Master Guru: ' + JSON.stringify(syncRes));
   return {
     spreadsheet: ss.getName(),
     logsCount: logList.length,
     cutiCount: cutiList.length,
-    spCount: spList.length
+    spCount: spList.length,
+    masterSync: syncRes
   };
 }
 
@@ -2792,7 +2811,7 @@ function ensureSheets(ss) {
     ensureLogHeaders(logSheet);
   }
 
-  var jadwalSheet = findSheetFlexible(ss, ['Jadwal_Pelajaran', 'Jadwal Pelajaran', 'Jadwal'], ['jadwal']);
+  var jadwalSheet = findJadwalPelajaranSheetGs(ss);
   if (!jadwalSheet) {
     jadwalSheet = ss.insertSheet('Jadwal_Pelajaran');
     jadwalSheet.appendRow([
@@ -2800,6 +2819,7 @@ function ensureSheets(ss) {
       'kelas', 'kode_guru', 'nama_guru', 'kode_mapel', 'nama_mapel'
     ]);
   }
+  ensureJadwalImportSheet(ss);
 
   var settingsSheet = findSheetFlexible(ss, ['Pengaturan_Aplikasi', 'Pengaturan Aplikasi', 'Pengaturan', 'Settings'], ['pengaturan', 'setting']);
   if (!settingsSheet) {
@@ -3380,7 +3400,7 @@ function getMasterData(ss) {
 function getJadwalData(ss) {
   if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) return { rows: [], jadwalAktif: null, terms: [] };
-  var sheet = findSheetFlexible(ss, ['Jadwal_Pelajaran', 'Jadwal Pelajaran', 'Jadwal'], ['jadwal']);
+  var sheet = findJadwalPelajaranSheetGs(ss);
   var settings = getSettingsData(ss) || {};
   var activeYear = settings.jadwalTahunAjaran ? String(settings.jadwalTahunAjaran).trim() : '';
   var activeSem = settings.jadwalSemester ? String(settings.jadwalSemester).trim() : '';
@@ -3725,6 +3745,813 @@ function createJsonResponse(data) {
     .createTextOutput(JSON.stringify(data))
     .setMimeType(ContentService.MimeType.JSON);
 }
+
+// =========================================================================
+// OTOMATISASI DATABASE JADWAL SPREADSHEET (SINGLE SOURCE OF TRUTH)
+// =========================================================================
+
+var KODE_GURU_BUILTIN_GS = {
+  1: 'Indi Aunullah, SS. S.Fil',
+  2: 'Ahmad Erfan',
+  3: 'Drs. H. Imam Bustomi, M.Pd',
+  4: 'Sulaiman, S.Pd',
+  5: 'Ahmad Zaini, S.Pd.I, M.Pd',
+  6: 'Hariyanto, S.Pd',
+  7: 'Saiful Amir, S.Pd',
+  8: 'Muhtadi, S.Pd.I, M.Pd',
+  9: 'Basrawi, S.Pd',
+  10: 'Ust. Mukarrom',
+  11: 'Ridwan Rohman, S.Pd, M.Pd',
+  12: 'Syaiful Anam, S.Pd',
+  13: 'Habibudin, S.Pd, M.Pd',
+  14: 'Ainur Rofiqi, S.Pd',
+  15: 'Ahmad Zakki, S.Kom',
+  16: 'Dr. Hirtsul Arifin, S.Kom, M.Pd',
+  17: 'Halik, S.Pd',
+  18: 'HJ. Rupiyati, S.Pd',
+  19: 'Dra. HJ. Qurrotul Faizah, M.Pd.I',
+  20: 'Surotul Faizah, S.Pd.I',
+  21: 'Dian Ariantini, S.Pd',
+  22: 'Anisatut Toyyibah',
+  23: 'Wiwin Dwi Mustika, S.Pd',
+  24: 'Ulfah Al-Aluf, S.Pd.I',
+  25: 'Nurul Qomariah, S.Pd',
+  26: 'Fariqoh Ahmad',
+  27: 'Nila Husniyah, S.Pd',
+  28: "Syarifatun Nisa', S.Mat",
+  29: 'Fatimah Citra Handayani',
+  30: 'Ismil Asiffin, S.Pd',
+  31: 'Riska Ayu Susanti, S.Pd',
+  32: 'Hossaimah, S.Pd.I'
+};
+
+function findJadwalPelajaranSheetGs(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  var exact = ['Jadwal_Pelajaran', 'Jadwal Pelajaran', 'Jadwal'];
+  for (var i = 0; i < exact.length; i++) {
+    var sh = ss.getSheetByName(exact[i]);
+    if (sh) return sh;
+  }
+  var sheets = ss.getSheets();
+  for (var s = 0; s < sheets.length; s++) {
+    var n = sheets[s].getName().toLowerCase();
+    if (
+      n.indexOf('jadwal') > -1 &&
+      n.indexOf('riwayat') === -1 &&
+      n.indexOf('log') === -1 &&
+      n.indexOf('kegiatan') === -1 &&
+      n.indexOf('siap') === -1 &&
+      n.indexOf('salin') === -1
+    ) {
+      return sheets[s];
+    }
+  }
+  return null;
+}
+
+function ensureJadwalImportSheet(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  var sh = findSheetFlexible(ss, ['Jadwal_SIAP_SALIN', 'Jadwal Siap Salin', 'SIAP SALIN', 'SIAP_SALIN'], ['siap_salin', 'siap salin']);
+  if (!sh) {
+    sh = ss.insertSheet('Jadwal_SIAP_SALIN');
+    sh.appendRow(['HARI', 'JAM KE', 'WAKTU', 'KELAS', 'MATA PELAJARAN', 'GURU']);
+  }
+  return sh;
+}
+
+function normalizeGuruKeyForJadwalGs(name) {
+  if (!name) return '';
+  var s = String(name).toLowerCase();
+  var patterns = [
+    /\\bs\\.pd\\.i\\b/g,
+    /\\bm\\.pd\\.i\\b/g,
+    /\\bs\\.pd\\b/g,
+    /\\bm\\.pd\\b/g,
+    /\\bs\\.kom\\b/g,
+    /\\bs\\.mat\\b/g,
+    /\\bs\\.fil\\b/g,
+    /\\bss\\b/g,
+    /\\bs\\.e\\b/g,
+    /\\ba\\.md\\b/g,
+    /\\bdrs\\b/g,
+    /\\bdra\\b/g,
+    /\\bdr\\b/g,
+    /\\bust\\b/g,
+    /\\bustadz\\b/g,
+    /\\bhj\\b/g,
+    /\\bh\\b/g
+  ];
+  for (var i = 0; i < patterns.length; i++) {
+    s = s.replace(patterns[i], ' ');
+  }
+  s = s.replace(/[.,'"\\x60\\-\\/\\\\()]/g, ' ');
+  return s.replace(/\\s+/g, ' ').trim();
+}
+
+function toTitleCaseMapelGs(mapel) {
+  var raw = String(mapel || '').trim();
+  if (!raw || raw === '-') return '-';
+  var upper = raw.toUpperCase();
+  if (['IPA', 'IPS', 'TIK', 'PKN', 'PPKN', 'BK', 'PJOK', 'SBK'].indexOf(upper) > -1) {
+    return upper;
+  }
+  if (upper === 'FIQH' || upper === 'FIQIH') {
+    return 'Fiqih';
+  }
+  var words = raw.toLowerCase().split(/\\s+/);
+  var out = [];
+  for (var i = 0; i < words.length; i++) {
+    if (words[i]) {
+      out.push(words[i].charAt(0).toUpperCase() + words[i].slice(1));
+    }
+  }
+  return out.join(' ') || '-';
+}
+
+function formatKelasCompactGs(cls) {
+  var c = String(cls || '').trim().replace(/\\s+/g, '').toUpperCase();
+  c = c.replace(/^VIII/, '8').replace(/^VII/, '7').replace(/^IX/, '9');
+  return c;
+}
+
+function formatKelasStandardGs(cls) {
+  var c = String(cls || '').trim().toUpperCase().replace(/^KELAS\\s*/i, '').replace(/\\s+/g, ' ');
+  var m = c.match(/^(VIII|VII|IX|[789])\\s*([A-H])$/);
+  if (!m) return String(cls || '').trim();
+  var lv = m[1];
+  if (lv === '7') lv = 'VII';
+  else if (lv === '8') lv = 'VIII';
+  else if (lv === '9') lv = 'IX';
+  return lv + ' ' + m[2];
+}
+
+function getSessionOrderGs(sesi) {
+  var s = String(sesi || '').toLowerCase();
+  if (s.indexOf('i-ii') > -1 || s.indexOf('1-2') > -1 || s.indexOf('1 - 2') > -1 || s.indexOf('i - ii') > -1) return 1;
+  if (s.indexOf('iii-iv') > -1 || s.indexOf('3-4') > -1 || s.indexOf('3 - 4') > -1 || s.indexOf('iii - iv') > -1) return 2;
+  if (s.indexOf('v-vi') > -1 || s.indexOf('vi-vii') > -1 || s.indexOf('5-6') > -1 || s.indexOf('6-7') > -1 || s.indexOf('v - vi') > -1) return 3;
+  return 99;
+}
+
+function normalizeSesiLabelGs(sesi) {
+  var ord = getSessionOrderGs(sesi);
+  if (ord === 1) return 'Jam I-II';
+  if (ord === 2) return 'Jam III-IV';
+  if (ord === 3) return 'Jam V-VI';
+  return String(sesi || '').trim();
+}
+
+function normalizeHariTitleGs(hari) {
+  var h = String(hari || '').trim().toLowerCase();
+  if (h === 'sabtu') return 'Sabtu';
+  if (h === 'ahad' || h === 'minggu') return 'Ahad';
+  if (h === 'senin') return 'Senin';
+  if (h === 'selasa') return 'Selasa';
+  if (h === 'rabu') return 'Rabu';
+  if (h === 'kamis') return 'Kamis';
+  return '';
+}
+
+function mapJamKeToSesiGs(jamKe, waktu) {
+  var j = String(jamKe || '').trim().toUpperCase().replace(/\\s+/g, '');
+  var w = String(waktu || '').trim().replace(/\\./g, ':');
+  if (j === 'I' || j === 'II' || j === 'I-II' || j === '1' || j === '2' || j === '1-2') {
+    return { sesi: 'Jam I-II', jamMulai: '07:30', jamSelesai: '08:30', ord: 1 };
+  }
+  if (j === 'III' || j === 'IV' || j === 'III-IV' || j === '3' || j === '4' || j === '3-4') {
+    return { sesi: 'Jam III-IV', jamMulai: '08:30', jamSelesai: '09:30', ord: 2 };
+  }
+  if (j === 'V' || j === 'VI' || j === 'VII' || j === 'V-VI' || j === 'VI-VII' || j === '5' || j === '6' || j === '7' || j === '5-6' || j === '6-7') {
+    return { sesi: 'Jam V-VI', jamMulai: '10:00', jamSelesai: '11:00', ord: 3 };
+  }
+  if (w.indexOf('07:') > -1 || w.indexOf('08:00') > -1) {
+    return { sesi: 'Jam I-II', jamMulai: '07:30', jamSelesai: '08:30', ord: 1 };
+  }
+  if (w.indexOf('08:30') > -1 || w.indexOf('09:') > -1) {
+    return { sesi: 'Jam III-IV', jamMulai: '08:30', jamSelesai: '09:30', ord: 2 };
+  }
+  if (w.indexOf('10:') > -1 || w.indexOf('11:') > -1) {
+    return { sesi: 'Jam V-VI', jamMulai: '10:00', jamSelesai: '11:00', ord: 3 };
+  }
+  return null;
+}
+
+function buildTeacherLookupGs(ss) {
+  var byCode = {};
+  var byNormName = {};
+
+  var builtinKeys = Object.keys(KODE_GURU_BUILTIN_GS);
+  for (var bi = 0; bi < builtinKeys.length; bi++) {
+    var bCode = parseInt(builtinKeys[bi], 10);
+    var bName = KODE_GURU_BUILTIN_GS[bCode];
+    var bNorm = normalizeGuruKeyForJadwalGs(bName);
+    byCode[bCode] = { kodeGuru: bCode, nama: bName };
+    if (bNorm) byNormName[bNorm] = { kodeGuru: bCode, nama: bName };
+  }
+
+  var masterSheet = findSheetFlexible(ss, ['Master_Guru_Staf', 'Master Guru Staf', 'Master', 'Guru', 'Staf', 'Data Guru'], ['master', 'guru', 'staf']);
+  if (masterSheet && masterSheet.getLastRow() > 1) {
+    var dRows = masterSheet.getDataRange().getDisplayValues();
+    var hRow = dRows[0].map(function(h) { return String(h).toLowerCase().trim(); });
+    var cNama = hRow.findIndex(function(h) { return h.indexOf('nama') > -1; });
+    var cKode = hRow.findIndex(function(h) { return h.indexOf('kode guru') > -1; });
+    if (cNama === -1) cNama = 1;
+    for (var r = 1; r < dRows.length; r++) {
+      var nm = String(dRows[r][cNama] || '').trim();
+      if (!nm || nm.toLowerCase() === 'nama' || nm.toLowerCase() === 'nama (guru dan staf)') continue;
+      var norm = normalizeGuruKeyForJadwalGs(nm);
+      var kVal = (cKode > -1 && dRows[r][cKode]) ? parseInt(String(dRows[r][cKode]).trim(), 10) : 0;
+      if (isNaN(kVal) || kVal <= 0) {
+        kVal = byNormName[norm] ? byNormName[norm].kodeGuru : 0;
+      }
+      if (kVal > 0) {
+        byCode[kVal] = { kodeGuru: kVal, nama: nm };
+      }
+      if (norm) {
+        byNormName[norm] = { kodeGuru: kVal, nama: nm };
+      }
+    }
+  }
+
+  return { byCode: byCode, byNormName: byNormName };
+}
+
+/**
+ * Menghitung ulang kolom Mapel Diampu (Sabtu s/d Kamis) di Master_Guru_Staf
+ * secara otomatis dari Jadwal_Pelajaran sesuai Tahun Ajaran & Semester aktif.
+ * Aman dijalankan berulang kali dan tidak pernah mengubah Log_Presensi.
+ */
+function sinkronkanJadwalKeMasterGuru(ss, overrideTahun, overrideSemester) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return { updatedRows: 0, message: 'Spreadsheet tidak ditemukan.' };
+
+  var masterSheet = findSheetFlexible(ss, ['Master_Guru_Staf', 'Master Guru Staf', 'Master', 'Guru', 'Staf', 'Data Guru'], ['master', 'guru', 'staf']);
+  if (!masterSheet || masterSheet.getLastRow() <= 1) {
+    return { updatedRows: 0, message: 'Sheet Master_Guru_Staf kosong.' };
+  }
+
+  var jRes = getJadwalData(ss);
+  var allRows = jRes.rows || [];
+  if (allRows.length === 0) {
+    return { updatedRows: 0, skippedEmptyTerm: true, message: 'Jadwal_Pelajaran masih kosong. Master_Guru_Staf tidak diubah.' };
+  }
+
+  var activeYear = String(overrideTahun || (jRes.jadwalAktif ? jRes.jadwalAktif.tahunAjaran : '') || '').trim();
+  var activeSem = String(overrideSemester || (jRes.jadwalAktif ? jRes.jadwalAktif.semester : '') || '').trim();
+
+  var termRows = allRows.filter(function(s) {
+    if (activeYear && s.tahunAjaran && String(s.tahunAjaran).trim().toLowerCase() !== activeYear.toLowerCase()) return false;
+    if (activeSem && s.semester && String(s.semester).trim().toLowerCase() !== activeSem.toLowerCase()) return false;
+    return true;
+  });
+
+  if (termRows.length === 0) {
+    return {
+      updatedRows: 0,
+      skippedEmptyTerm: true,
+      tahunAjaran: activeYear,
+      semester: activeSem,
+      message: 'Belum ada baris jadwal di Jadwal_Pelajaran untuk term aktif ' + activeYear + ' ' + activeSem + '.'
+    };
+  }
+
+  var byKey = {};
+  var daysOrder = ['sabtu', 'ahad', 'senin', 'selasa', 'rabu', 'kamis'];
+
+  function pushSlotToKey(key, dayLower, slotObj) {
+    if (!key) return;
+    if (!byKey[key]) byKey[key] = {};
+    if (!byKey[key][dayLower]) byKey[key][dayLower] = [];
+    byKey[key][dayLower].push(slotObj);
+  }
+
+  for (var i = 0; i < termRows.length; i++) {
+    var slot = termRows[i];
+    var dayTitle = normalizeHariTitleGs(slot.hari);
+    if (!dayTitle) continue;
+    var dayLower = dayTitle.toLowerCase();
+    var slotObj = {
+      ord: getSessionOrderGs(slot.sesi),
+      sesiLabel: normalizeSesiLabelGs(slot.sesi),
+      mapelLabel: toTitleCaseMapelGs(slot.namaMapel || slot.kodeMapel),
+      kelasLabel: formatKelasCompactGs(slot.kelas)
+    };
+    if (slot.kodeGuru && slot.kodeGuru > 0) {
+      pushSlotToKey('kode:' + slot.kodeGuru, dayLower, slotObj);
+    }
+    var nKey = normalizeGuruKeyForJadwalGs(slot.namaGuru);
+    if (nKey) {
+      pushSlotToKey('name:' + nKey, dayLower, slotObj);
+    }
+  }
+
+  function formatDaySlotsGs(list) {
+    if (!list || list.length === 0) return '-';
+    var sorted = list.slice().sort(function(a, b) {
+      if (a.ord !== b.ord) return a.ord - b.ord;
+      return String(a.kelasLabel).localeCompare(String(b.kelasLabel));
+    });
+    var seen = {};
+    var parts = [];
+    for (var si = 0; si < sorted.length; si++) {
+      var item = sorted[si];
+      var txt = item.sesiLabel + ': ' + item.mapelLabel + ' (' + item.kelasLabel + ')';
+      if (!seen[txt]) {
+        seen[txt] = true;
+        parts.push(txt);
+      }
+    }
+    return parts.length > 0 ? parts.join(', ') : '-';
+  }
+
+  var lookup = buildTeacherLookupGs(ss);
+  var rawVals = masterSheet.getDataRange().getValues();
+  var dispVals = masterSheet.getDataRange().getDisplayValues();
+  var hRow = dispVals[0].map(function(h) { return String(h).toLowerCase().trim(); });
+
+  var cNama = hRow.findIndex(function(h) { return h.indexOf('nama') > -1; });
+  var cSabtu = hRow.findIndex(function(h) { return h.indexOf('sabtu') > -1; });
+  var cAhad = hRow.findIndex(function(h) { return h.indexOf('ahad') > -1 || h.indexOf('minggu') > -1; });
+  var cSenin = hRow.findIndex(function(h) { return h.indexOf('senin') > -1; });
+  var cSelasa = hRow.findIndex(function(h) { return h.indexOf('selasa') > -1; });
+  var cRabu = hRow.findIndex(function(h) { return h.indexOf('rabu') > -1; });
+  var cKamis = hRow.findIndex(function(h) { return h.indexOf('kamis') > -1; });
+  var cKodeGuru = hRow.findIndex(function(h) { return h.indexOf('kode guru') > -1; });
+
+  if (cNama === -1) cNama = 1;
+  if (cSabtu === -1) cSabtu = 3;
+  if (cAhad === -1) cAhad = 4;
+  if (cSenin === -1) cSenin = 5;
+  if (cSelasa === -1) cSelasa = 6;
+  if (cRabu === -1) cRabu = 7;
+  if (cKamis === -1) cKamis = 8;
+
+  var dayColIndices = [cSabtu, cAhad, cSenin, cSelasa, cRabu, cKamis];
+  var updatedRows = 0;
+
+  for (var r = 1; r < rawVals.length; r++) {
+    var rowDisp = dispVals[r] || [];
+    var rowRaw = rawVals[r] || [];
+    var namaGuru = String(rowDisp[cNama] || '').trim();
+    if (!namaGuru || namaGuru.toLowerCase() === 'nama' || namaGuru.toLowerCase() === 'nama (guru dan staf)') continue;
+
+    var normGuru = normalizeGuruKeyForJadwalGs(namaGuru);
+    var kodeCell = cKodeGuru > -1 ? parseInt(String(rowDisp[cKodeGuru] || '').trim(), 10) : 0;
+    if (isNaN(kodeCell) || kodeCell <= 0) {
+      kodeCell = lookup.byNormName[normGuru] ? lookup.byNormName[normGuru].kodeGuru : 0;
+    }
+
+    var teacherDays = (kodeCell > 0 && byKey['kode:' + kodeCell])
+      ? byKey['kode:' + kodeCell]
+      : (normGuru && byKey['name:' + normGuru] ? byKey['name:' + normGuru] : {});
+
+    var rowChanged = false;
+    if (cKodeGuru > -1 && kodeCell > 0 && (!rowDisp[cKodeGuru] || String(rowDisp[cKodeGuru]).trim() === '')) {
+      masterSheet.getRange(r + 1, cKodeGuru + 1).setValue(kodeCell);
+      rowChanged = true;
+    }
+
+    var newDayStrings = [];
+    var dayBlockChanged = false;
+    for (var di = 0; di < daysOrder.length; di++) {
+      var dKey = daysOrder[di];
+      var colIdx = dayColIndices[di];
+      var formattedStr = formatDaySlotsGs(teacherDays[dKey]);
+      var curStr = String(rowRaw[colIdx] !== undefined ? rowRaw[colIdx] : (rowDisp[colIdx] || '')).trim() || '-';
+      if (curStr !== formattedStr) {
+        dayBlockChanged = true;
+      }
+      newDayStrings.push(formattedStr);
+    }
+
+    if (dayBlockChanged) {
+      // Kolom Sabtu..Kamis selalu berurutan 6 kolom (D..I) pada Master_Guru_Staf
+      var contiguous = (cAhad === cSabtu + 1 && cSenin === cSabtu + 2 && cSelasa === cSabtu + 3 && cRabu === cSabtu + 4 && cKamis === cSabtu + 5);
+      if (contiguous) {
+        masterSheet.getRange(r + 1, cSabtu + 1, 1, 6).setValues([newDayStrings]);
+      } else {
+        for (var ci = 0; ci < 6; ci++) {
+          masterSheet.getRange(r + 1, dayColIndices[ci] + 1).setValue(newDayStrings[ci]);
+        }
+      }
+      rowChanged = true;
+    }
+
+    if (rowChanged) updatedRows++;
+  }
+
+  return {
+    updatedRows: updatedRows,
+    tahunAjaran: activeYear,
+    semester: activeSem,
+    slotsUsed: termRows.length,
+    message: 'Sinkronisasi selesai: ' + updatedRows + ' baris guru diperbarui sesuai jadwal ' + (activeYear || '-') + ' ' + (activeSem || '') + '.'
+  };
+}
+
+/**
+ * Mengonversi format 6 kolom dari sheet 'Jadwal_SIAP_SALIN'
+ * (HARI | JAM KE | WAKTU | KELAS | MATA PELAJARAN | GURU)
+ * menjadi 11 kolom resmi 'Jadwal_Pelajaran' (menggabungkan jam I+II, III+IV, VI+VII -> Jam V-VI),
+ * mengarsipkan term lama ke 'Jadwal_Riwayat', dan langsung menyinkronkan 'Master_Guru_Staf'.
+ */
+function imporJadwalDariSiapSalin(ss, tahunAjaran, semester, activateTerm, actorRole) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return { status: 'error', message: 'Spreadsheet tidak ditemukan.' };
+
+  var importSheet = ensureJadwalImportSheet(ss);
+  var rawRows = importSheet.getDataRange().getDisplayValues();
+  if (!rawRows || rawRows.length === 0) {
+    return { status: 'error', message: 'Sheet Jadwal_SIAP_SALIN masih kosong. Tempelkan data 6 kolom (HARI s/d GURU) terlebih dahulu.' };
+  }
+
+  var firstRowLower = rawRows[0].map(function(h) { return String(h || '').toLowerCase().trim(); });
+  var hasHeader = firstRowLower.some(function(h) { return h === 'hari' || h.indexOf('jam ke') > -1 || h === 'guru'; });
+  var startRow = hasHeader ? 1 : 0;
+
+  var cHari = 0;
+  var cJamKe = 1;
+  var cWaktu = 2;
+  var cKelas = 3;
+  var cMapel = 4;
+  var cGuru = 5;
+  if (hasHeader) {
+    var ih = firstRowLower.findIndex(function(h) { return h === 'hari'; });
+    var ij = firstRowLower.findIndex(function(h) { return h.indexOf('jam') > -1; });
+    var iw = firstRowLower.findIndex(function(h) { return h.indexOf('waktu') > -1; });
+    var ik = firstRowLower.findIndex(function(h) { return h.indexOf('kelas') > -1; });
+    var im = firstRowLower.findIndex(function(h) { return h.indexOf('pelajaran') > -1 || h.indexOf('mapel') > -1; });
+    var ig = firstRowLower.findIndex(function(h) { return h.indexOf('guru') > -1; });
+    if (ih > -1) cHari = ih;
+    if (ij > -1) cJamKe = ij;
+    if (iw > -1) cWaktu = iw;
+    if (ik > -1) cKelas = ik;
+    if (im > -1) cMapel = im;
+    if (ig > -1) cGuru = ig;
+  }
+
+  var cfg = getSettingsData(ss) || {};
+  var targetTahun = String(tahunAjaran || cfg.jadwalTahunAjaran || '2026/2027').trim();
+  var targetSem = String(semester || cfg.jadwalSemester || 'Genap').trim();
+
+  var lookup = buildTeacherLookupGs(ss);
+  var slotMap = {};
+  var slotList = [];
+  var unmatchedTeachers = {};
+
+  for (var r = startRow; r < rawRows.length; r++) {
+    var row = rawRows[r];
+    var hariTitle = normalizeHariTitleGs(row[cHari]);
+    if (!hariTitle) continue;
+    var rawGuru = String(row[cGuru] || '').trim();
+    var rawKelas = String(row[cKelas] || '').trim();
+    var rawMapel = String(row[cMapel] || '').trim();
+    if (!rawGuru || !rawKelas || !rawMapel) continue;
+
+    var sesiInfo = mapJamKeToSesiGs(row[cJamKe], row[cWaktu]);
+    if (!sesiInfo) continue;
+
+    var kelasStd = formatKelasStandardGs(rawKelas);
+    var kelasComp = formatKelasCompactGs(kelasStd);
+    var slotKey = hariTitle + '|' + sesiInfo.sesi + '|' + kelasComp;
+
+    var normGuru = normalizeGuruKeyForJadwalGs(rawGuru);
+    var matched = normGuru ? lookup.byNormName[normGuru] : null;
+    var kodeGuru = matched && matched.kodeGuru ? matched.kodeGuru : 0;
+    var namaGuru = matched && matched.nama ? matched.nama : rawGuru;
+    if (!kodeGuru) {
+      unmatchedTeachers[rawGuru] = true;
+    }
+
+    var mapelTitle = toTitleCaseMapelGs(rawMapel);
+    if (!slotMap[slotKey]) {
+      slotMap[slotKey] = {
+        hari: hariTitle,
+        sesi: sesiInfo.sesi,
+        ord: sesiInfo.ord,
+        jamMulai: sesiInfo.jamMulai,
+        jamSelesai: sesiInfo.jamSelesai,
+        kelas: kelasStd,
+        kelasComp: kelasComp,
+        kodeGuru: kodeGuru,
+        namaGuru: namaGuru,
+        kodeMapel: mapelTitle,
+        namaMapel: mapelTitle
+      };
+      slotList.push(slotMap[slotKey]);
+    }
+  }
+
+  if (slotList.length === 0) {
+    return { status: 'error', message: 'Tidak ada baris jadwal valid yang ditemukan di sheet Jadwal_SIAP_SALIN.' };
+  }
+
+  var dayRank = { 'Sabtu': 1, 'Ahad': 2, 'Senin': 3, 'Selasa': 4, 'Rabu': 5, 'Kamis': 6 };
+  slotList.sort(function(a, b) {
+    var da = dayRank[a.hari] || 99;
+    var db = dayRank[b.hari] || 99;
+    if (da !== db) return da - db;
+    if (a.ord !== b.ord) return a.ord - b.ord;
+    return String(a.kelasComp).localeCompare(String(b.kelasComp));
+  });
+
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(30000);
+  } catch (lockErr) {
+    return { status: 'error', message: 'Server sibuk memproses kunci database. Coba lagi sebentar.' };
+  }
+
+  try {
+    var jadwalSheet = findJadwalPelajaranSheetGs(ss);
+    if (!jadwalSheet) {
+      jadwalSheet = ss.insertSheet('Jadwal_Pelajaran');
+    }
+    var headerCols = [
+      'tahun_ajaran', 'semester', 'hari', 'sesi', 'jam_mulai', 'jam_selesai',
+      'kelas', 'kode_guru', 'nama_guru', 'kode_mapel', 'nama_mapel'
+    ];
+
+    var oldValues = jadwalSheet.getDataRange().getValues();
+    var matchingOldRows = [];
+    var otherTermRows = [];
+
+    if (oldValues.length > 1) {
+      var hRow = oldValues[0].map(function(h) { return String(h).toLowerCase().trim().replace(/[\\s\\-]+/g, '_'); });
+      var cTahun = hRow.findIndex(function(h) { return h.indexOf('tahun') > -1; });
+      var cSem = hRow.findIndex(function(h) { return h.indexOf('semester') > -1; });
+      if (cTahun === -1) cTahun = 0;
+      if (cSem === -1) cSem = 1;
+
+      for (var oi = 1; oi < oldValues.length; oi++) {
+        var rVals = oldValues[oi];
+        var empty = true;
+        for (var ci = 0; ci < rVals.length; ci++) {
+          if (rVals[ci] && String(rVals[ci]).trim() !== '') { empty = false; break; }
+        }
+        if (empty) continue;
+        var rT = String(rVals[cTahun] || '').trim();
+        var rS = String(rVals[cSem] || '').trim();
+        if (rT.toLowerCase() === targetTahun.toLowerCase() && rS.toLowerCase() === targetSem.toLowerCase()) {
+          matchingOldRows.push(rVals);
+        } else {
+          otherTermRows.push(rVals);
+        }
+      }
+    }
+
+    if (matchingOldRows.length > 0) {
+      var riwayatSheet = findSheetFlexible(ss, ['Jadwal_Riwayat'], ['riwayat']);
+      if (!riwayatSheet) riwayatSheet = ss.insertSheet('Jadwal_Riwayat');
+      if (riwayatSheet.getLastRow() === 0) {
+        riwayatSheet.appendRow([
+          'tahun_ajaran', 'semester', 'hari', 'sesi', 'jam_mulai', 'jam_selesai',
+          'kelas', 'kode_guru', 'nama_guru', 'kode_mapel', 'nama_mapel',
+          'diarsipkan_pada', 'oleh'
+        ]);
+      }
+      var arcStamp = Utilities.formatDate(new Date(), getSchoolTimeZone(ss), 'yyyy-MM-dd HH:mm:ss');
+      var arcRows = [];
+      for (var ai = 0; ai < matchingOldRows.length; ai++) {
+        var oRow = matchingOldRows[ai];
+        var a11 = [];
+        for (var colI = 0; colI < 11; colI++) {
+          a11.push(oRow[colI] !== undefined ? oRow[colI] : '');
+        }
+        a11.push(arcStamp);
+        a11.push(actorRole || 'Impor SIAP SALIN');
+        arcRows.push(a11);
+      }
+      riwayatSheet.getRange(riwayatSheet.getLastRow() + 1, 1, arcRows.length, 13).setValues(arcRows);
+    }
+
+    var allOut = [headerCols];
+    for (var ot = 0; ot < otherTermRows.length; ot++) {
+      var otRow = [];
+      for (var cI = 0; cI < 11; cI++) {
+        otRow.push(otherTermRows[ot][cI] !== undefined ? otherTermRows[ot][cI] : '');
+      }
+      allOut.push(otRow);
+    }
+    for (var si = 0; si < slotList.length; si++) {
+      var sl = slotList[si];
+      allOut.push([
+        "'" + targetTahun,
+        targetSem,
+        sl.hari,
+        sl.sesi,
+        "'" + sl.jamMulai,
+        "'" + sl.jamSelesai,
+        sl.kelas,
+        sl.kodeGuru > 0 ? sl.kodeGuru : '',
+        sl.namaGuru,
+        sl.kodeMapel,
+        sl.namaMapel
+      ]);
+    }
+
+    jadwalSheet.clearContents();
+    jadwalSheet.getRange(1, 1, allOut.length, 11).setValues(allOut);
+
+    var logJadwalSheet = findSheetFlexible(ss, ['Jadwal_Log'], ['jadwal_log', 'log_jadwal']);
+    if (!logJadwalSheet) logJadwalSheet = ss.insertSheet('Jadwal_Log');
+    if (logJadwalSheet.getLastRow() === 0) {
+      logJadwalSheet.appendRow(['waktu', 'peran', 'tahun_ajaran', 'semester', 'jumlah_baris', 'catatan']);
+    }
+    logJadwalSheet.appendRow([
+      Utilities.formatDate(new Date(), getSchoolTimeZone(ss), 'yyyy-MM-dd HH:mm:ss'),
+      actorRole || 'Impor SIAP SALIN',
+      "'" + targetTahun,
+      targetSem,
+      slotList.length,
+      'Impor otomatis dari sheet Jadwal_SIAP_SALIN'
+    ]);
+
+    if (activateTerm !== false) {
+      var settingsSheet = findSheetFlexible(ss, ['Pengaturan_Aplikasi', 'Pengaturan Aplikasi', 'Pengaturan', 'Settings'], ['pengaturan', 'setting']);
+      if (!settingsSheet) {
+        settingsSheet = ss.insertSheet('Pengaturan_Aplikasi');
+        settingsSheet.appendRow(['Key', 'Value']);
+      }
+      var sVals = settingsSheet.getDataRange().getValues();
+      var fThn = false;
+      var fSem = false;
+      for (var sr = 1; sr < sVals.length; sr++) {
+        var k = String(sVals[sr][0] || '').trim();
+        if (k === 'jadwalTahunAjaran') {
+          settingsSheet.getRange(sr + 1, 2).setValue("'" + targetTahun);
+          fThn = true;
+        } else if (k === 'jadwalSemester') {
+          settingsSheet.getRange(sr + 1, 2).setValue("'" + targetSem);
+          fSem = true;
+        }
+      }
+      if (!fThn) settingsSheet.appendRow(['jadwalTahunAjaran', "'" + targetTahun]);
+      if (!fSem) settingsSheet.appendRow(['jadwalSemester', "'" + targetSem]);
+    }
+
+    var syncResult = sinkronkanJadwalKeMasterGuru(ss, activateTerm !== false ? targetTahun : '', activateTerm !== false ? targetSem : '');
+    var unmatchedList = Object.keys(unmatchedTeachers);
+
+    return {
+      status: 'success',
+      importedSlots: slotList.length,
+      tahunAjaran: targetTahun,
+      semester: targetSem,
+      activated: activateTerm !== false,
+      unmatchedTeachers: unmatchedList,
+      masterSync: syncResult,
+      message: 'Berhasil mengimpor ' + slotList.length + ' sesi ke Jadwal_Pelajaran (' + targetTahun + ' ' + targetSem + ') dan menyinkronkan ' + (syncResult.updatedRows || 0) + ' baris guru di Master_Guru_Staf.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function onOpen(e) {
+  try {
+    SpreadsheetApp.getUi()
+      .createMenu('📅 Presensi Sekolah')
+      .addItem('🔄 Sinkronkan Jadwal Aktif → Master Guru', 'menuSinkronkanJadwalKeMaster')
+      .addItem('📥 Impor Jadwal_SIAP_SALIN → Jadwal_Pelajaran', 'menuImporJadwalSiapSalin')
+      .addSeparator()
+      .addItem('⚙️ Siapkan / Cek Semua Sheet Database', 'menuSetupDanCekDatabase')
+      .addItem('⚡ Aktifkan Semua Trigger Otomatis (WA & Auto-Alpa)', 'menuPasangkanSemuaTrigger')
+      .addToUi();
+  } catch (err) {
+    Logger.log('onOpen menu skip: ' + String(err));
+  }
+}
+
+function onEdit(e) {
+  try {
+    if (!e || !e.range) return;
+    var sh = e.range.getSheet();
+    var shName = String(sh.getName() || '').toLowerCase().trim();
+    var ss = e.source || SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return;
+
+    var isJadwalSheet = (
+      shName === 'jadwal_pelajaran' ||
+      shName === 'jadwal pelajaran' ||
+      shName === 'jadwal' ||
+      (shName.indexOf('jadwal') > -1 && shName.indexOf('riwayat') === -1 && shName.indexOf('log') === -1 && shName.indexOf('kegiatan') === -1 && shName.indexOf('siap') === -1 && shName.indexOf('salin') === -1)
+    );
+
+    if (isJadwalSheet) {
+      if (e.range.getRow() === 1 && e.range.getNumRows() === 1) return;
+      var res = sinkronkanJadwalKeMasterGuru(ss);
+      if (res && !res.skippedEmptyTerm) {
+        ss.toast('✅ Master_Guru_Staf otomatis diperbarui (' + (res.updatedRows || 0) + ' guru).', 'Presensi Sekolah', 4);
+      }
+      return;
+    }
+
+    if (shName.indexOf('pengaturan') > -1 || shName.indexOf('setting') > -1) {
+      var startR = e.range.getRow();
+      var numR = e.range.getNumRows();
+      var keyVals = sh.getRange(startR, 1, numR, 1).getDisplayValues();
+      var touchedTerm = false;
+      for (var i = 0; i < keyVals.length; i++) {
+        var k = String(keyVals[i][0] || '').trim();
+        if (k === 'jadwalTahunAjaran' || k === 'jadwalSemester') {
+          touchedTerm = true;
+          break;
+        }
+      }
+      if (touchedTerm) {
+        var syncR = sinkronkanJadwalKeMasterGuru(ss);
+        ss.toast('🔄 ' + (syncR.message || 'Master_Guru_Staf disinkronkan.'), 'Presensi Sekolah', 5);
+      }
+      return;
+    }
+
+    if (shName.indexOf('siap_salin') > -1 || shName.indexOf('siap salin') > -1) {
+      ss.toast('💡 Data SIAP SALIN berubah. Jika sudah selesai menempel jadwal, klik menu "📅 Presensi Sekolah > 📥 Impor Jadwal_SIAP_SALIN".', 'Presensi Sekolah', 6);
+    }
+  } catch (err) {
+    Logger.log('onEdit sync error: ' + String(err));
+  }
+}
+
+function menuSinkronkanJadwalKeMaster() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ui = SpreadsheetApp.getUi();
+  ensureSheets(ss);
+  var res = sinkronkanJadwalKeMasterGuru(ss);
+  ui.alert('Sinkronisasi Jadwal → Master Guru', res.message || 'Selesai.', ui.ButtonSet.OK);
+}
+
+function menuImporJadwalSiapSalin() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ui = SpreadsheetApp.getUi();
+  ensureSheets(ss);
+  var cfg = getSettingsData(ss) || {};
+
+  var pTahun = ui.prompt(
+    'Impor Jadwal_SIAP_SALIN (Langkah 1/2)',
+    'Masukkan Tahun Ajaran untuk jadwal di sheet Jadwal_SIAP_SALIN (misal: 2026/2027):',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (pTahun.getSelectedButton() !== ui.Button.OK) return;
+  var thn = String(pTahun.getResponseText() || cfg.jadwalTahunAjaran || '2026/2027').trim();
+  if (!thn) thn = '2026/2027';
+
+  var defaultSem = String(cfg.jadwalSemester || '').toLowerCase() === 'ganjil' ? 'Genap' : (cfg.jadwalSemester || 'Genap');
+  var pSem = ui.prompt(
+    'Impor Jadwal_SIAP_SALIN (Langkah 2/2)',
+    'Masukkan Semester untuk jadwal ini (Ganjil / Genap). Saat ini aktif: ' + (cfg.jadwalSemester || '-') + '. Saran: ' + defaultSem,
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (pSem.getSelectedButton() !== ui.Button.OK) return;
+  var sem = String(pSem.getResponseText() || defaultSem).trim();
+  if (!sem) sem = defaultSem;
+
+  var confirmActivate = ui.alert(
+    'Aktifkan Term Sekarang?',
+    'Apakah "' + thn + ' Semester ' + sem + '" langsung dijadikan Jadwal Aktif di Pengaturan_Aplikasi & Master_Guru_Staf?',
+    ui.ButtonSet.YES_NO_CANCEL
+  );
+  if (confirmActivate === ui.Button.CANCEL) return;
+  var doActivate = (confirmActivate === ui.Button.YES);
+
+  var res = imporJadwalDariSiapSalin(ss, thn, sem, doActivate, 'Menu Spreadsheet');
+  if (res.status === 'success') {
+    var warnTxt = (res.unmatchedTeachers && res.unmatchedTeachers.length > 0)
+      ? '\\n\\n⚠️ Nama guru belum memiliki Kode Guru: ' + res.unmatchedTeachers.join(', ')
+      : '';
+    ui.alert('Impor Jadwal Berhasil', res.message + warnTxt, ui.ButtonSet.OK);
+  } else {
+    ui.alert('Impor Gagal', res.message || 'Terjadi kesalahan.', ui.ButtonSet.OK);
+  }
+}
+
+function menuSetupDanCekDatabase() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ui = SpreadsheetApp.getUi();
+  var info = setupDanCekDatabase();
+  ui.alert(
+    'Database Siap',
+    'Spreadsheet: ' + info.spreadsheet +
+    '\\n• Log_Presensi: ' + info.logsCount + ' baris' +
+    '\\n• Data_Cuti: ' + info.cutiCount + ' baris' +
+    '\\n• Data_SP: ' + info.spCount + ' baris' +
+    '\\n• Sinkron Master Guru: ' + ((info.masterSync && info.masterSync.message) || '-'),
+    ui.ButtonSet.OK
+  );
+}
+
+function menuPasangkanSemuaTrigger() {
+  var ui = SpreadsheetApp.getUi();
+  pasangkanSemuaTriggerOtomatis();
+  ui.alert(
+    'Trigger Otomatis Aktif',
+    'Trigger Auto-Alpa (tiap 15 menit) & Pengingat WA (06:00, 08:30, 19:00 WIB) telah diaktifkan.',
+    ui.ButtonSet.OK
+  );
+}
 `;
 
 // Storage keys
@@ -3875,19 +4702,21 @@ export function normalizeMasterGuruStaf(rawList: MasterGuruStaf[]): MasterGuruSt
     const copy = { ...g, nama: cleanName };
     const nameLower = normKey;
 
-    // Guru 5: Ahmad Zaini, S.Pd.I, M.Pd
+    // Guru 5: Ahmad Zaini, S.Pd.I, M.Pd (hanya isi fallback jika kolom remote kosong)
     if (copy.no === 5 || nameLower.includes('zaini')) {
       copy.nama = 'Ahmad Zaini, S.Pd.I, M.Pd';
       copy.jabatan = 'Guru Fiqh & Agama';
       copy.kodeUnik = 'NA-GURU-005';
-      copy.mapelSenin = 'Jam I-II: Fiqih (8B), Jam III-IV: Fiqih (7A), Jam V-VI: Fiqih (7B)';
-      if (!copy.mapelSabtu || copy.mapelSabtu === '-') {
+      if (!copy.mapelSenin) {
+        copy.mapelSenin = 'Jam I-II: Fiqih (8B), Jam III-IV: Fiqih (7A), Jam V-VI: Fiqih (7B)';
+      }
+      if (!copy.mapelSabtu) {
         copy.mapelSabtu = 'Jam I-II: Tauhid (9A), Jam III-IV: Tauhid (9C), Jam V-VI: Tauhid (9B)';
       }
-      if (!copy.mapelAhad || copy.mapelAhad === '-') {
+      if (!copy.mapelAhad) {
         copy.mapelAhad = 'Jam I-II: Fiqih (8A), Jam III-IV: Tauhid (9D), Jam V-VI: Fiqih (7B)';
       }
-      if (!copy.mapelRabu || copy.mapelRabu === '-') {
+      if (!copy.mapelRabu) {
         copy.mapelRabu = 'Jam I-II: Fiqih (8B), Jam III-IV: Fiqih (7A), Jam V-VI: Fiqih (8A)';
       }
       if (!copy.mapelSelasa) copy.mapelSelasa = '-';
@@ -3897,12 +4726,14 @@ export function normalizeMasterGuruStaf(rawList: MasterGuruStaf[]): MasterGuruSt
       }
     }
 
-    // Guru 22: Anisatut Toyyibah
+    // Guru 22: Anisatut Toyyibah (hanya isi fallback jika kolom remote kosong)
     if (copy.no === 22 || nameLower.includes('anisatut')) {
       copy.nama = 'Anisatut Toyyibah';
       copy.jabatan = 'Guru Akhlak (Kode 22K) & Wali Kelas 8D';
       copy.kodeUnik = 'NA-GURU-022';
-      copy.mapelSabtu = 'Jam 3-4: K (7D)';
+      if (!copy.mapelSabtu) {
+        copy.mapelSabtu = 'Jam 3-4: K (7D)';
+      }
       if (!copy.no || copy.no === 22 || !seenNos.has(22)) {
         copy.no = 22;
       }

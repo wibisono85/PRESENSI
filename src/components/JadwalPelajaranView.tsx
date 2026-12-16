@@ -481,7 +481,7 @@ export const JadwalPelajaranView: React.FC<JadwalPelajaranViewProps> = ({
               {/* 6 Days Breakdown for Selected Teacher */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {daysList.map((day) => {
-                  const evalDay = evaluateTeacherScheduleForDay(selectedTeacher, day);
+                  const evalDay = evaluateTeacherScheduleForDay(selectedTeacher, day, '07:25', jadwalList);
                   return (
                     <div
                       key={day}
