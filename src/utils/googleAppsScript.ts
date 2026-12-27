@@ -1899,16 +1899,16 @@ function buildWaReminder0830Data(ss, customAppUrl) {
       kLines.push("Terima kasih. Wassalamu'alaikum Wr. Wb.");
     } else {
       if (kPanBelum.length > 0) {
-        kLines.push('📋 *Panitia Belum Presensi (Batas ' + (kCfgRem.jamHadirPanitia || '07:00') + ' WIB):*');
+        kLines.push('📋 *PANITIA BELUM PRESENSI — WAJIB HADIR (Batas ' + (kCfgRem.jamHadirPanitia || '07:00') + ' WIB):*');
         for (var kp = 0; kp < kPanBelum.length; kp++) {
-          kLines.push((kp + 1) + '. *' + kPanBelum[kp].nama + '* (' + kPanBelum[kp].detailTugas + ' | Batas ' + kPanBelum[kp].batasHadir + ' WIB)');
+          kLines.push((kp + 1) + '. *' + kPanBelum[kp].nama + '* — *WAJIB HADIR* (' + kPanBelum[kp].detailTugas + ' | Batas ' + kPanBelum[kp].batasHadir + ' WIB)');
         }
         kLines.push('');
       }
       if (kPengBelum.length > 0) {
-        kLines.push('🏫 *Pengawas Ruang Belum Presensi (Batas ' + (kCfgRem.jamHadirPengawas || '07:20') + ' WIB):*');
+        kLines.push('🏫 *PENGAWAS RUANG BELUM PRESENSI — WAJIB HADIR (Batas ' + (kCfgRem.jamHadirPengawas || '07:20') + ' WIB):*');
         for (var kpg = 0; kpg < kPengBelum.length; kpg++) {
-          kLines.push((kpg + 1) + '. *' + kPengBelum[kpg].nama + '* (' + kPengBelum[kpg].detailTugas + ' | Batas ' + kPengBelum[kpg].batasHadir + ' WIB)');
+          kLines.push((kpg + 1) + '. *' + kPengBelum[kpg].nama + '* — *WAJIB HADIR* (' + kPengBelum[kpg].detailTugas + ' | Batas ' + kPengBelum[kpg].batasHadir + ' WIB)');
         }
         kLines.push('');
       }
@@ -2121,26 +2121,26 @@ function buildWaReminder0830Data(ss, customAppUrl) {
     lines.push("Terima kasih. Wassalamu'alaikum Wr. Wb.");
   } else {
     if (segeraAlpaList.length > 0) {
-      lines.push('⚠️ *Belum Presensi — Segera Sebelum Batas Auto-Alpa (+' + graceMenit + ' mnt):*');
+      lines.push('⚠️ *BELUM PRESENSI — WAJIB HADIR (Segera Sebelum Auto-Alpa +' + graceMenit + ' mnt):*');
       for (var u = 0; u < segeraAlpaList.length; u++) {
         var ui = segeraAlpaList[u];
         var infoTxt = ui.hasTeachingToday ? ui.ringkasanJadwal : ui.peran;
-        lines.push((u + 1) + '. *' + ui.nama + '* (' + infoTxt + ' | Tutup Auto: *' + ui.deadlineTime + ' WIB*)');
+        lines.push((u + 1) + '. *' + ui.nama + '* — *WAJIB HADIR* (' + infoTxt + ' | Tutup Auto: *' + ui.deadlineTime + ' WIB*)');
       }
       lines.push('');
     }
     if (jadwalSiangList.length > 0) {
-      lines.push('🕒 *Pengingat Jadwal Mengajar Siang Hari Ini:*');
+      lines.push('🕒 *BELUM PRESENSI — WAJIB HADIR (Jadwal Mengajar Siang Hari Ini):*');
       for (var l = 0; l < jadwalSiangList.length; l++) {
         var li2 = jadwalSiangList[l];
-        lines.push((l + 1) + '. *' + li2.nama + '* — ' + li2.ringkasanJadwal + ' (Masuk ' + li2.jamMasukSeharusnya + ' WIB, Tutup Auto ' + li2.deadlineTime + ' WIB)');
+        lines.push((l + 1) + '. *' + li2.nama + '* — *WAJIB HADIR* — ' + li2.ringkasanJadwal + ' (Masuk ' + li2.jamMasukSeharusnya + ' WIB, Tutup Auto ' + li2.deadlineTime + ' WIB)');
       }
       lines.push('');
     }
     if (penggantiList.length > 0) {
-      lines.push('🔄 *Guru Pengganti Sementara Belum Presensi:*');
+      lines.push('🔄 *BELUM PRESENSI — WAJIB HADIR (Guru Pengganti Sementara):*');
       for (var p = 0; p < penggantiList.length; p++) {
-        lines.push((p + 1) + '. *' + penggantiList[p].nama + '* (' + penggantiList[p].ringkasanJadwal + ')');
+        lines.push((p + 1) + '. *' + penggantiList[p].nama + '* — *WAJIB HADIR* (' + penggantiList[p].ringkasanJadwal + ')');
       }
       lines.push('');
     }
@@ -2415,15 +2415,48 @@ function buildWaBriefDataGs(ss, mode, targetISOOverride, customAppUrl) {
       '• Pengawas Ruang (' + pengawasDuties.length + ' org): paling lambat pukul *' + jamPengDef + ' WIB*',
       ''
     ];
+    if (panitiaDuties.length > 0) {
+      mLines.push('📋 *PANITIA BERTUGAS HARI INI — WAJIB HADIR:*');
+      var panMoRank = 0;
+      for (var pmi = 0; pmi < panList.length; pmi++) {
+        if (!panList[pmi].aktif) continue;
+        panMoRank++;
+        var pmJam = panList[pmi].jamHadirKhusus || jamPanDef;
+        mLines.push(panMoRank + '. *' + panList[pmi].nama + '* — *WAJIB HADIR* (' + (panList[pmi].jabatanPanitia || 'Panitia') + ' | ' + pmJam + ' WIB)');
+      }
+      mLines.push('');
+    }
     if (pengawasDuties.length > 0) {
-      mLines.push('🏫 *Daftar Pengawas Bertugas Hari Ini:*');
+      mLines.push('🏫 *PENGAWAS BERTUGAS HARI INI — WAJIB HADIR:*');
       for (var pgi = 0; pgi < pengawasDuties.length; pgi++) {
         var pg = pengawasDuties[pgi];
         var mySlots = slotsTarget.filter(function(s) { return normalizeKegiatanKeyGs(s.namaPengawas) === pg.personKey; });
         var slotTxt = mySlots.map(function(s) { return 'J' + s.jamKe + ' ' + s.ruang; }).join(', ');
-        mLines.push((pgi + 1) + '. *' + pg.nama + '*' + (slotTxt ? ' (' + slotTxt + ')' : ''));
+        mLines.push((pgi + 1) + '. *' + pg.nama + '* — *WAJIB HADIR*' + (slotTxt ? ' (' + slotTxt + ')' : ''));
       }
       mLines.push('');
+    }
+    if (targetISO === todayISO) {
+      var kLogsMo = getKegiatanLogsData(ss);
+      var kExistMo = {};
+      for (var klm = 0; klm < kLogsMo.length; klm++) {
+        if (kLogsMo[klm].tanggal === todayISO && kLogsMo[klm].nama) {
+          kExistMo[normalizeKegiatanKeyGs(kLogsMo[klm].nama)] = true;
+        }
+      }
+      var kBelumMo = [];
+      for (var kdm = 0; kdm < duties.length; kdm++) {
+        if (!kExistMo[duties[kdm].personKey]) {
+          kBelumMo.push(duties[kdm]);
+        }
+      }
+      if (kBelumMo.length > 0) {
+        mLines.push('⚠️ *BELUM ABSEN — WAJIB HADIR (' + kBelumMo.length + ' org):*');
+        for (var kbm = 0; kbm < kBelumMo.length; kbm++) {
+          mLines.push((kbm + 1) + '. *' + kBelumMo[kbm].nama + '* — *WAJIB HADIR* (' + kBelumMo[kbm].peranKegiatan + ' | Batas ' + kBelumMo[kbm].batasHadir + ' WIB)');
+        }
+        mLines.push('');
+      }
     }
     mLines.push('Mohon segera bersiap dan jangan lupa melakukan *scan presensi* setibanya di sekolah.');
     if (appUrl) mLines.push('🔗 Link Presensi: ' + appUrl);
@@ -2457,7 +2490,7 @@ function buildWaBriefDataGs(ss, mode, targetISOOverride, customAppUrl) {
   var activeSem = jRes.jadwalAktif ? jRes.jadwalAktif.semester : '';
 
   var guruMengajar = [];
-  var stafCount = 0;
+  var stafWajibList = [];
 
   for (var mi = 0; mi < masterList.length; mi++) {
     var m = masterList[mi];
@@ -2526,10 +2559,18 @@ function buildWaBriefDataGs(ss, mode, targetISOOverride, customAppUrl) {
         nama: nama,
         ringkasan: daySlots.map(function(s) { return s.sesi + ': ' + s.namaMapel + ' (' + s.kelas + ')'; }).join(', '),
         jamMasuk: formatMinutesGs(entryMins),
-        entryMins: entryMins
+        entryMins: entryMins,
+        isDailyAlso: (ruleMode === 'ganda')
       });
-    } else if (isDailyDuty) {
-      stafCount++;
+    } else {
+      var cleanJab = String(m.jabatan || '').trim();
+      var sLabel = (cleanJab && cleanJab !== '-')
+        ? cleanJab
+        : (isBk ? 'Guru BK' : (ruleMode === 'sesuai_jadwal' ? 'Wajib Hadir Harian' : (rawPeran || 'Staf')));
+      stafWajibList.push({
+        nama: nama,
+        keterangan: sLabel
+      });
     }
   }
 
@@ -2538,7 +2579,11 @@ function buildWaBriefDataGs(ss, mode, targetISOOverride, customAppUrl) {
     return a.nama.localeCompare(b.nama);
   });
 
-  var totalTargetsReg = guruMengajar.length + stafCount;
+  stafWajibList.sort(function(a, b) {
+    return a.nama.localeCompare(b.nama);
+  });
+
+  var totalTargetsReg = guruMengajar.length + stafWajibList.length;
 
   if (mode === 'malam_1900') {
     var rEvLines = [
@@ -2549,14 +2594,18 @@ function buildWaBriefDataGs(ss, mode, targetISOOverride, customAppUrl) {
       ''
     ];
     if (guruMengajar.length > 0) {
-      rEvLines.push('📚 *Guru Terjadwal Mengajar Besok (' + guruMengajar.length + ' org):*');
+      rEvLines.push('📚 *GURU TERJADWAL MENGAJAR BESOK — WAJIB HADIR (' + guruMengajar.length + ' org):*');
       for (var gi = 0; gi < guruMengajar.length; gi++) {
-        rEvLines.push((gi + 1) + '. *' + guruMengajar[gi].nama + '* — ' + guruMengajar[gi].ringkasan + ' (Masuk ' + guruMengajar[gi].jamMasuk + ' WIB)');
+        var evDailyTag = guruMengajar[gi].isDailyAlso ? ' • *WAJIB HADIR HARIAN*' : '';
+        rEvLines.push((gi + 1) + '. *' + guruMengajar[gi].nama + '* — ' + guruMengajar[gi].ringkasan + ' (Masuk ' + guruMengajar[gi].jamMasuk + ' WIB' + evDailyTag + ')');
       }
       rEvLines.push('');
     }
-    if (stafCount > 0) {
-      rEvLines.push('🏢 *Staf / Struktural / Guru BK (' + stafCount + ' org):* Hadir wajib harian maksimal pukul *' + threshold + ' WIB*.');
+    if (stafWajibList.length > 0) {
+      rEvLines.push('🏢 *GURU / STAF WAJIB HADIR BESOK (' + stafWajibList.length + ' org, maks. ' + threshold + ' WIB):*');
+      for (var sei = 0; sei < stafWajibList.length; sei++) {
+        rEvLines.push((sei + 1) + '. *' + stafWajibList[sei].nama + '* — *WAJIB HADIR* (' + stafWajibList[sei].keterangan + ')');
+      }
       rEvLines.push('');
     }
     rEvLines.push('Mohon mempersiapkan perangkat pembelajaran malam ini. Jika besok berhalangan hadir, silakan ajukan Izin/Sakit & tugas siswa melalui Presensi Mandiri.');
@@ -2586,19 +2635,52 @@ function buildWaBriefDataGs(ss, mode, targetISOOverride, customAppUrl) {
     '🗓️ Hari Ini: *' + targetHari + ', ' + targetISO + '*',
     ''
   ];
-  if (stafCount > 0) {
-    rMoLines.push('🏢 *Staf / Struktural / Guru BK (' + stafCount + ' org):* Batas presensi pukul *' + threshold + ' WIB*.');
+  if (stafWajibList.length > 0) {
+    rMoLines.push('🏢 *GURU / STAF WAJIB HADIR HARI INI (' + stafWajibList.length + ' org, batas ' + threshold + ' WIB):*');
+    for (var smi = 0; smi < stafWajibList.length; smi++) {
+      rMoLines.push((smi + 1) + '. *' + stafWajibList[smi].nama + '* — *WAJIB HADIR* (' + stafWajibList[smi].keterangan + ')');
+    }
+    rMoLines.push('');
   }
   if (morningTeachers.length > 0) {
-    rMoLines.push('📚 *Guru Mengajar Jam Pertama (' + morningTeachers.length + ' org):*');
+    rMoLines.push('📚 *GURU MENGAJAR JAM PERTAMA — WAJIB HADIR (' + morningTeachers.length + ' org):*');
     for (var mgi = 0; mgi < morningTeachers.length; mgi++) {
-      rMoLines.push((mgi + 1) + '. *' + morningTeachers[mgi].nama + '* — ' + morningTeachers[mgi].ringkasan + ' (' + morningTeachers[mgi].jamMasuk + ' WIB)');
+      var moDailyTag = morningTeachers[mgi].isDailyAlso ? ' • *WAJIB HADIR HARIAN*' : '';
+      rMoLines.push((mgi + 1) + '. *' + morningTeachers[mgi].nama + '* — ' + morningTeachers[mgi].ringkasan + ' (' + morningTeachers[mgi].jamMasuk + ' WIB' + moDailyTag + ')');
     }
+    rMoLines.push('');
   }
   if (lateTeachers.length > 0) {
-    rMoLines.push('🕒 *Guru Mengajar Sesi Berikutnya (' + lateTeachers.length + ' org):* ' + lateTeachers.map(function(g) { return g.nama + ' (' + g.jamMasuk + ')'; }).join(', '));
+    rMoLines.push('🕒 *GURU MENGAJAR SESI BERIKUTNYA — WAJIB HADIR (' + lateTeachers.length + ' org):* ' + lateTeachers.map(function(g) { return '*' + g.nama + '* (' + g.jamMasuk + ')'; }).join(', '));
+    rMoLines.push('');
   }
-  rMoLines.push('');
+  if (targetISO === todayISO) {
+    var rLogsMo = getLogData(ss);
+    var rExistMo = {};
+    for (var rlm = 0; rlm < rLogsMo.length; rlm++) {
+      if (rLogsMo[rlm].tanggal === todayISO && rLogsMo[rlm].nama) {
+        rExistMo[String(rLogsMo[rlm].nama).trim().toLowerCase()] = true;
+      }
+    }
+    var rBelumMo = [];
+    for (var rsb = 0; rsb < stafWajibList.length; rsb++) {
+      if (!rExistMo[String(stafWajibList[rsb].nama).trim().toLowerCase()]) {
+        rBelumMo.push({ nama: stafWajibList[rsb].nama, info: stafWajibList[rsb].keterangan });
+      }
+    }
+    for (var rgb = 0; rgb < guruMengajar.length; rgb++) {
+      if (!rExistMo[String(guruMengajar[rgb].nama).trim().toLowerCase()]) {
+        rBelumMo.push({ nama: guruMengajar[rgb].nama, info: guruMengajar[rgb].ringkasan + ' • ' + guruMengajar[rgb].jamMasuk + ' WIB' });
+      }
+    }
+    if (rBelumMo.length > 0) {
+      rMoLines.push('⚠️ *BELUM ABSEN — WAJIB HADIR (' + rBelumMo.length + ' org):*');
+      for (var rbi = 0; rbi < rBelumMo.length; rbi++) {
+        rMoLines.push((rbi + 1) + '. *' + rBelumMo[rbi].nama + '* — *WAJIB HADIR* (' + rBelumMo[rbi].info + ')');
+      }
+      rMoLines.push('');
+    }
+  }
   rMoLines.push('Mohon segera bersiap dan melakukan *scan presensi* setibanya di sekolah sebelum batas waktu masuk.');
   if (appUrl) rMoLines.push('🔗 Link Presensi: ' + appUrl);
   rMoLines.push('');

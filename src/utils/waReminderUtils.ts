@@ -229,30 +229,30 @@ export function buildBelumAbsenWaMessage(params: {
 
   if (summary.segeraAlpaList.length > 0) {
     lines.push(
-      `⚠️ *Belum Presensi — Segera Sebelum Batas Auto-Alpa (+${graceMenit} mnt):*`
+      `⚠️ *BELUM PRESENSI — WAJIB HADIR (Segera Sebelum Auto-Alpa +${graceMenit} mnt):*`
     );
     summary.segeraAlpaList.forEach((item, idx) => {
       const batas = item.deadlineTime ? ` | Tutup Auto: *${item.deadlineTime} WIB*` : '';
       const info = item.hasTeachingToday ? item.ringkasanJadwal : item.peran;
-      lines.push(`${idx + 1}. *${item.nama}* (${info}${batas})`);
+      lines.push(`${idx + 1}. *${item.nama}* — *WAJIB HADIR* (${info}${batas})`);
     });
     lines.push('');
   }
 
   if (summary.jadwalSiangList.length > 0) {
-    lines.push(`🕒 *Pengingat Jadwal Mengajar Siang Hari Ini:*`);
+    lines.push(`🕒 *BELUM PRESENSI — WAJIB HADIR (Jadwal Mengajar Siang Hari Ini):*`);
     summary.jadwalSiangList.forEach((item, idx) => {
       const masuk = item.jamMasukSeharusnya ? `Masuk ${item.jamMasukSeharusnya} WIB` : '';
       const batas = item.deadlineTime ? `, Tutup Auto ${item.deadlineTime} WIB` : '';
-      lines.push(`${idx + 1}. *${item.nama}* — ${item.ringkasanJadwal} (${masuk}${batas})`);
+      lines.push(`${idx + 1}. *${item.nama}* — *WAJIB HADIR* — ${item.ringkasanJadwal} (${masuk}${batas})`);
     });
     lines.push('');
   }
 
   if (summary.penggantiList.length > 0) {
-    lines.push(`🔄 *Guru Pengganti Sementara Belum Presensi:*`);
+    lines.push(`🔄 *BELUM PRESENSI — WAJIB HADIR (Guru Pengganti Sementara):*`);
     summary.penggantiList.forEach((item, idx) => {
-      lines.push(`${idx + 1}. *${item.nama}* (${item.ringkasanJadwal})`);
+      lines.push(`${idx + 1}. *${item.nama}* — *WAJIB HADIR* (${item.ringkasanJadwal})`);
     });
     lines.push('');
   }
@@ -507,10 +507,10 @@ export function buildDailyRekapWaMessage(params: {
 
   // 4. Belum Presensi (Wajib Hadir)
   if (includeBelumAbsen && summary.belumAbsenList.length > 0) {
-    lines.push(`🕒 *BELUM PRESENSI / WAJIB HADIR (${summary.belumAbsenList.length} orang):*`);
+    lines.push(`🕒 *BELUM PRESENSI — WAJIB HADIR (${summary.belumAbsenList.length} orang):*`);
     summary.belumAbsenList.forEach((item, idx) => {
       const info = item.hasTeachingToday ? item.ringkasanJadwal : item.peran;
-      lines.push(`${idx + 1}. *${item.nama}* (${info})`);
+      lines.push(`${idx + 1}. *${item.nama}* — *WAJIB HADIR* (${info})`);
     });
     lines.push('');
   }
@@ -540,9 +540,10 @@ export function buildRegularBriefWaMessage(params: {
   cutiList: DataCutiRecord[];
   settings: AppSettings;
   jadwalList?: JadwalSlot[];
+  logs?: LogPresensi[];
   appPublicUrl?: string;
 }): string {
-  const { mode, targetDateISO, masterList, cutiList, settings, jadwalList, appPublicUrl } = params;
+  const { mode, targetDateISO, masterList, cutiList, settings, jadwalList, logs, appPublicUrl } = params;
   const hari = getHariFromDate(targetDateISO) as HariSekolah;
   const tglLabel = formatLongDateIndonesian(targetDateISO);
 
@@ -569,10 +570,16 @@ export function buildRegularBriefWaMessage(params: {
     entryMins: number;
     isSubstitute: boolean;
     subNote?: string;
+    isDailyAlso?: boolean;
+  }
+
+  interface DailyWajibStaffItem {
+    nama: string;
+    keterangan: string;
   }
 
   const guruMengajarList: ScheduledTeacherItem[] = [];
-  let stafWajibCount = 0;
+  const stafWajibList: DailyWajibStaffItem[] = [];
 
   for (const m of effectiveRoster) {
     if (!m.nama || !m.nama.trim()) continue;
@@ -615,6 +622,8 @@ export function buildRegularBriefWaMessage(params: {
 
     if (scheduleEval.hasTeachingSchedule) {
       const jamMasuk = deadlineInfo.jamMasukSeharusnya || settings.jamMasukThreshold || '07:25';
+      const isDailyAlso =
+        deadlineInfo.peran === 'Guru+Staf' || deadlineInfo.peran === 'Guru BK+Mengajar';
       guruMengajarList.push({
         nama: m.nama,
         ringkasan:
@@ -623,10 +632,23 @@ export function buildRegularBriefWaMessage(params: {
             : 'Ada jadwal mengajar',
         jamMasuk,
         entryMins: timeToMinutes(jamMasuk) ?? 450,
-        isSubstitute: false
+        isSubstitute: false,
+        isDailyAlso
       });
-    } else if (deadlineInfo.peran !== 'Guru') {
-      stafWajibCount++;
+    } else {
+      const cleanJabatan = (m.jabatan || '').trim();
+      const label =
+        cleanJabatan && cleanJabatan !== '-'
+          ? cleanJabatan
+          : deadlineInfo.peran === 'Guru BK'
+          ? 'Guru BK'
+          : deadlineInfo.peran === 'Guru'
+          ? 'Wajib Hadir Harian'
+          : deadlineInfo.peran;
+      stafWajibList.push({
+        nama: m.nama,
+        keterangan: label
+      });
     }
   }
 
@@ -634,6 +656,15 @@ export function buildRegularBriefWaMessage(params: {
     if (a.entryMins !== b.entryMins) return a.entryMins - b.entryMins;
     return a.nama.localeCompare(b.nama, 'id');
   });
+
+  stafWajibList.sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+
+  const recordedTodaySet = new Set(
+    (logs || [])
+      .filter((l) => l.tanggal === targetDateISO && l.nama)
+      .map((l) => l.nama.trim().toLowerCase())
+  );
+  const hasLogsData = Array.isArray(logs);
 
   const stafThreshold = settings.jamMasukThreshold || '07:25';
 
@@ -647,10 +678,11 @@ export function buildRegularBriefWaMessage(params: {
     ];
 
     if (guruMengajarList.length > 0) {
-      lines.push(`📚 *Guru Terjadwal Mengajar Besok (${guruMengajarList.length} org):*`);
+      lines.push(`📚 *GURU TERJADWAL MENGAJAR BESOK — WAJIB HADIR (${guruMengajarList.length} org):*`);
       guruMengajarList.forEach((g, idx) => {
         const subTag = g.isSubstitute && g.subNote ? ` — _${g.subNote}_` : '';
-        lines.push(`${idx + 1}. *${g.nama}* — ${g.ringkasan} (Masuk ${g.jamMasuk} WIB)${subTag}`);
+        const dailyTag = g.isDailyAlso ? ' • *WAJIB HADIR HARIAN*' : '';
+        lines.push(`${idx + 1}. *${g.nama}* — ${g.ringkasan} (Masuk ${g.jamMasuk} WIB${dailyTag})${subTag}`);
       });
       lines.push('');
     } else {
@@ -658,8 +690,11 @@ export function buildRegularBriefWaMessage(params: {
       lines.push('');
     }
 
-    if (stafWajibCount > 0) {
-      lines.push(`🏢 *Staf / Struktural / Guru BK (${stafWajibCount} org):* Hadir wajib harian maksimal pukul *${stafThreshold} WIB*.`);
+    if (stafWajibList.length > 0) {
+      lines.push(`🏢 *GURU / STAF WAJIB HADIR BESOK (${stafWajibList.length} org, maks. ${stafThreshold} WIB):*`);
+      stafWajibList.forEach((s, idx) => {
+        lines.push(`${idx + 1}. *${s.nama}* — *WAJIB HADIR* (${s.keterangan})`);
+      });
       lines.push('');
     }
 
@@ -684,20 +719,47 @@ export function buildRegularBriefWaMessage(params: {
     ''
   ];
 
-  if (stafWajibCount > 0) {
-    lines.push(`🏢 *Staf / Struktural / Guru BK (${stafWajibCount} org):* Batas presensi pukul *${stafThreshold} WIB*.`);
+  if (stafWajibList.length > 0) {
+    lines.push(`🏢 *GURU / STAF WAJIB HADIR HARI INI (${stafWajibList.length} org, batas ${stafThreshold} WIB):*`);
+    stafWajibList.forEach((s, idx) => {
+      lines.push(`${idx + 1}. *${s.nama}* — *WAJIB HADIR* (${s.keterangan})`);
+    });
+    lines.push('');
   }
   if (morningTeachers.length > 0) {
-    lines.push(`📚 *Guru Mengajar Jam Pertama (${morningTeachers.length} org):*`);
+    lines.push(`📚 *GURU MENGAJAR JAM PERTAMA — WAJIB HADIR (${morningTeachers.length} org):*`);
     morningTeachers.forEach((g, idx) => {
-      lines.push(`${idx + 1}. *${g.nama}* — ${g.ringkasan} (${g.jamMasuk} WIB)`);
+      const dailyTag = g.isDailyAlso ? ' • *WAJIB HADIR HARIAN*' : '';
+      lines.push(`${idx + 1}. *${g.nama}* — ${g.ringkasan} (${g.jamMasuk} WIB${dailyTag})`);
     });
+    lines.push('');
   }
   if (lateSessionTeachers.length > 0) {
-    lines.push(`🕒 *Guru Mengajar Sesi Berikutnya (${lateSessionTeachers.length} org):* ${lateSessionTeachers.map((g) => `${g.nama} (${g.jamMasuk})`).join(', ')}`);
+    lines.push(`🕒 *GURU MENGAJAR SESI BERIKUTNYA — WAJIB HADIR (${lateSessionTeachers.length} org):* ${lateSessionTeachers.map((g) => `*${g.nama}* (${g.jamMasuk})`).join(', ')}`);
+    lines.push('');
   }
 
-  lines.push('');
+  if (hasLogsData) {
+    const belumAbsenPagi: Array<{ nama: string; info: string }> = [];
+    for (const s of stafWajibList) {
+      if (!recordedTodaySet.has(s.nama.trim().toLowerCase())) {
+        belumAbsenPagi.push({ nama: s.nama, info: s.keterangan });
+      }
+    }
+    for (const g of guruMengajarList) {
+      if (!recordedTodaySet.has(g.nama.trim().toLowerCase())) {
+        belumAbsenPagi.push({ nama: g.nama, info: `${g.ringkasan} • ${g.jamMasuk} WIB` });
+      }
+    }
+    if (belumAbsenPagi.length > 0) {
+      lines.push(`⚠️ *BELUM ABSEN — WAJIB HADIR (${belumAbsenPagi.length} org):*`);
+      belumAbsenPagi.forEach((item, idx) => {
+        lines.push(`${idx + 1}. *${item.nama}* — *WAJIB HADIR* (${item.info})`);
+      });
+      lines.push('');
+    }
+  }
+
   lines.push('Mohon segera bersiap dan melakukan *scan presensi* setibanya di sekolah sebelum batas waktu masuk.');
   if (appPublicUrl?.trim()) {
     lines.push(`🔗 Link Presensi: ${appPublicUrl.trim()}`);

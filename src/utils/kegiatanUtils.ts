@@ -514,18 +514,18 @@ export function buildKegiatanBelumAbsenWaMessage(params: {
   }
 
   if (summary.panitiaBelum.length > 0) {
-    lines.push(`📋 *Panitia Belum Presensi (Batas ${config.jamHadirPanitia} WIB):*`);
+    lines.push(`📋 *PANITIA BELUM PRESENSI — WAJIB HADIR (Batas ${config.jamHadirPanitia} WIB):*`);
     summary.panitiaBelum.forEach((p, idx) => {
-      lines.push(`${idx + 1}. *${p.nama}* — ${p.panitiaInfo?.jabatanPanitia || 'Panitia'} (Batas ${p.batasHadir} WIB)`);
+      lines.push(`${idx + 1}. *${p.nama}* — *WAJIB HADIR* (${p.panitiaInfo?.jabatanPanitia || 'Panitia'} | Batas ${p.batasHadir} WIB)`);
     });
     lines.push('');
   }
 
   if (summary.pengawasBelum.length > 0) {
-    lines.push(`🏫 *Pengawas Ruang Belum Presensi (Batas ${config.jamHadirPengawas} WIB):*`);
+    lines.push(`🏫 *PENGAWAS RUANG BELUM PRESENSI — WAJIB HADIR (Batas ${config.jamHadirPengawas} WIB):*`);
     summary.pengawasBelum.forEach((p, idx) => {
       const ruangTxt = p.pengawasSlots.map((s) => `J${s.jamKe} ${s.ruang}`).join(', ');
-      lines.push(`${idx + 1}. *${p.nama}* (${ruangTxt} | Batas ${p.batasHadir} WIB)`);
+      lines.push(`${idx + 1}. *${p.nama}* — *WAJIB HADIR* (${ruangTxt} | Batas ${p.batasHadir} WIB)`);
     });
     lines.push('');
   }
@@ -719,15 +719,24 @@ export function buildKegiatanBriefWaMessage(params: {
     ''
   ];
 
+  if (panitiaDuties.length > 0) {
+    lines.push('📋 *PANITIA BERTUGAS HARI INI — WAJIB HADIR:*');
+    panitiaDuties.forEach((p, idx) => {
+      const jam = p.panitiaInfo?.jamHadirKhusus || config.jamHadirPanitia;
+      lines.push(`${idx + 1}. *${p.nama}* — *WAJIB HADIR* (${p.panitiaInfo?.jabatanPanitia || 'Panitia'} | ${jam} WIB)`);
+    });
+    lines.push('');
+  }
+
   if (pengawasDuties.length > 0) {
-    lines.push('🏫 *Daftar Pengawas Bertugas Hari Ini:*');
+    lines.push('🏫 *PENGAWAS BERTUGAS HARI INI — WAJIB HADIR:*');
     pengawasDuties.forEach((p, idx) => {
       const slotDesc = p.pengawasSlots
         .slice()
         .sort((a, b) => a.jamKe - b.jamKe)
         .map((s) => `J${s.jamKe} ${s.ruang}`)
         .join(', ');
-      lines.push(`${idx + 1}. *${p.nama}* (${slotDesc})`);
+      lines.push(`${idx + 1}. *${p.nama}* — *WAJIB HADIR* (${slotDesc})`);
     });
     lines.push('');
   }
