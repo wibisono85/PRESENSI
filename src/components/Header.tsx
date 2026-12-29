@@ -15,7 +15,8 @@ import {
   QrCode,
   BookOpen,
   FileSignature,
-  CalendarRange
+  CalendarRange,
+  GraduationCap
 } from 'lucide-react';
 import { ActiveTab, UserRole } from '../types';
 
@@ -192,6 +193,22 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <QrCode className="w-4 h-4 text-yellow-300" />
               <span>Scan &amp; Kios Presensi</span>
+            </button>
+
+            {/* Tab: Presensi Mengajar (16 Kelas) - Akses Admin & Kurikulum */}
+            <button
+              id="tab-presensi-mengajar"
+              data-tab="mengajar"
+              data-active={activeTab === 'mengajar'}
+              onClick={() => setActiveTab('mengajar')}
+              className={`flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 whitespace-nowrap transition-all ${
+                activeTab === 'mengajar'
+                  ? 'border-yellow-400 text-yellow-300 bg-white/15 shadow-sm'
+                  : 'border-transparent text-blue-100 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4 text-emerald-300" />
+              <span>Presensi Mengajar</span>
             </button>
 
             {/* Tab: Jadwal Pelajaran (16 Kelas) - Akses Admin & Kurikulum */}
@@ -390,10 +407,32 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
       ) : (
-        /* Simple clean subtitle bar when user is not admin */
-        <div className="bg-[#234278]/80 border-t border-white/10 px-4 py-2 text-center text-xs text-blue-100 flex items-center justify-center gap-2">
-          <QrCode className="w-4 h-4 text-yellow-300" />
-          <span>Arahkan Kamera / Google Lens ke Barcode ID Card Guru &bull; Tidak Perlu Install Aplikasi</span>
+        /* Clean quick switcher for teachers when not logged in as Admin/Kurikulum */
+        <div className="bg-[#234278]/90 border-t border-white/10 px-4 py-2 flex items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('scan_qr')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
+              activeTab === 'scan_qr'
+                ? 'bg-white text-[#183153] shadow-xs'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>Presensi Harian</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('mengajar')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
+              activeTab === 'mengajar'
+                ? 'bg-white text-[#183153] shadow-xs'
+                : 'text-blue-100 hover:bg-white/10'
+            }`}
+          >
+            <GraduationCap className="w-3.5 h-3.5" />
+            <span>Presensi Kelas (Mengajar)</span>
+          </button>
         </div>
       )}
     </header>

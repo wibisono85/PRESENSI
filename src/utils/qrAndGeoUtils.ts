@@ -121,6 +121,88 @@ export function getSchoolGateDirectUrl(secret: string = DEFAULT_SCHOOL_COORDS.se
 }
 
 /**
+ * Generates direct URL encoded inside each classroom's QR code poster (16 rombel: VII A - IX H).
+ * Example: https://wibisono85.github.io/PRESENSI/?action=kelas&kelas=VII+A&token=...
+ */
+export function getClassQrUrl(
+  kelas: string,
+  secret: string = DEFAULT_SCHOOL_COORDS.secret,
+  customOrigin?: string
+): string {
+  const baseWithSlash = normalizeBaseUrlForQuery(customOrigin);
+  const token = secret || DEFAULT_SCHOOL_COORDS.secret;
+  return `${baseWithSlash}?action=kelas&kelas=${encodeURIComponent(kelas.trim().toUpperCase())}&token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * Validates and parses a classroom QR payload (URL, query string, or JSON).
+ */
+export function parseClassQrPayload(
+  scannedText: string,
+  expectedSecret: string = DEFAULT_SCHOOL_COORDS.secret
+): { valid: boolean; kelas?: string; reason?: string } {
+  if (!scannedText || !scannedText.trim()) {
+    return { valid: false, reason: 'QR kosong' };
+  }
+  const trimmed = scannedText.trim();
+  const secret = (expectedSecret || DEFAULT_SCHOOL_COORDS.secret).trim();
+
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.includes('kelas=')) {
+      const url = new URL(
+        trimmed.startsWith('http')
+          ? trimmed
+          : `https://dummy.app/${trimmed.startsWith('?') ? trimmed : '?' + trimmed}`
+      );
+      const kelasParam = (url.searchParams.get('kelas') || '').trim().toUpperCase();
+      const tokenParam = (url.searchParams.get('token') || '').trim();
+      if (!kelasParam) {
+        return { valid: false, reason: 'QR tidak memuat identitas kelas.' };
+      }
+      if (tokenParam && tokenParam !== secret) {
+        return { valid: false, kelas: kelasParam, reason: 'Token keamanan QR kelas tidak cocok.' };
+      }
+      return { valid: true, kelas: kelasParam };
+    }
+  } catch (e) {
+    // fallback below
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && parsed.kelas) {
+      if (parsed.token && parsed.token !== secret) {
+        return { valid: false, kelas: String(parsed.kelas).toUpperCase(), reason: 'Token keamanan QR kelas tidak cocok.' };
+      }
+      return { valid: true, kelas: String(parsed.kelas).trim().toUpperCase() };
+    }
+  } catch (e) {
+    // not JSON
+  }
+
+  return { valid: false, reason: 'Format QR bukan QR Kelas resmi sekolah.' };
+}
+
+/**
+ * Normalizes Indonesian phone numbers for WhatsApp gateways (08xx -> 628xx).
+ * Returns empty string if invalid.
+ */
+export function normalizeWaPhone(raw?: string | null): string {
+  if (!raw) return '';
+  let digits = String(raw).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    digits = '62' + digits.slice(1);
+  } else if (digits.startsWith('8')) {
+    digits = '62' + digits;
+  } else if (!digits.startsWith('62') && digits.length >= 9 && digits.length <= 13) {
+    digits = '62' + digits;
+  }
+  if (digits.length < 10 || digits.length > 16) return '';
+  return digits;
+}
+
+/**
  * Normalizes teacher name by stripping academic and religious degrees for robust matching.
  * e.g. "Ahmad Zaini, M.Pd" and "Ahmad Zaini, S.Pd.I, M.Pd" both reduce to "ahmadzaini"
  */

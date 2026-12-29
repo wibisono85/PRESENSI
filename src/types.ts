@@ -28,6 +28,7 @@ export type ActiveTab =
   | 'kelola_jadwal'
   | 'sp_pembinaan'
   | 'kegiatan'
+  | 'mengajar'
   | 'setup'
   | 'diagnostik';
 
@@ -58,6 +59,7 @@ export interface MasterGuruStaf {
   kodeUnik?: string; // Unique QR/Barcode Identifier e.g. GURU-001
   kodeGuru?: number;
   peran?: string; // 'Guru' | 'Staf' | 'Guru+Staf' | 'Guru BK' | 'Guru BK+Mengajar'
+  noWa?: string; // Nomor WhatsApp aktif (contoh: 081234567890 atau 6281234567890)
   mapelSabtu: string;
   mapelAhad: string;
   mapelSenin: string;
@@ -209,7 +211,40 @@ export interface AppSettings {
   waGatewayUrl?: string; // URL endpoint gateway (opsional, default Fonnte)
   waGroupId?: string; // ID Grup WA tujuan (mis. 120363xxx@g.us)
   waAppPublicUrl?: string; // Tautan aplikasi untuk dicantumkan dalam pesan pengingat WA
+  // Presensi Mengajar (Jurnal Kelas 16 Rombel) & WA Pribadi Otomatis
+  waPersonalEnabled?: boolean; // Aktifkan pengingat WA pribadi sebelum sesi mengajar (default true)
+  waPersonalLeadMenit?: number; // Menit sebelum sesi dimulai (default 5)
+  mengajarToleransiMenit?: number; // Toleransi terlambat masuk kelas setelah sesi dimulai (default 15)
   kegiatanConfig?: KegiatanConfig; // Pengaturan Mode Kegiatan / Ujian Khusus (ASAS, ATS, dll.)
+}
+
+export type SesiMengajar = 'Jam I-II' | 'Jam III-IV' | 'Jam V-VI';
+
+export interface PresensiMengajarRecord {
+  id: string;
+  timestamp: string;
+  tanggal: string; // YYYY-MM-DD
+  hari: HariSekolah;
+  sesi: SesiMengajar;
+  jamMulai: string; // HH:mm
+  jamSelesai: string; // HH:mm
+  kelas: string; // e.g. 'VII A'
+  mapel: string;
+  kodeGuruTerjadwal?: number;
+  namaGuruTerjadwal: string;
+  namaGuruPengajar: string;
+  isPengganti: boolean;
+  penggantiUntuk?: string;
+  jamScan: string; // HH:mm
+  batasTepatWaktu: string; // HH:mm
+  status: 'Tepat Waktu' | 'Terlambat' | 'Izin/Cuti';
+  materi: string;
+  siswaSakit: number;
+  siswaIzin: number;
+  siswaAlpa: number;
+  catatan?: string;
+  koordinatLokasi?: string;
+  metode: 'QR Kelas + GPS' | 'Manual Admin' | 'Input Kurikulum';
 }
 
 export interface KegiatanConfig {

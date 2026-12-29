@@ -38,6 +38,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
   const [formKodeUnik, setFormKodeUnik] = useState<string>('');
   const [formKodeGuru, setFormKodeGuru] = useState<string>('');
   const [formPeran, setFormPeran] = useState<string>('');
+  const [formNoWa, setFormNoWa] = useState<string>('');
   const [formError, setFormError] = useState<string | null>(null);
   const [formMapelSabtu, setFormMapelSabtu] = useState<string>('-');
   const [formMapelAhad, setFormMapelAhad] = useState<string>('-');
@@ -52,6 +53,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
       m.jabatan.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (m.peran && m.peran.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (m.kodeGuru !== undefined && String(m.kodeGuru).includes(searchQuery)) ||
+      (m.noWa && m.noWa.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (m.kodeUnik && m.kodeUnik.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
@@ -106,6 +108,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
     setFormKodeUnik(`NA-GURU-${String(masterList.length + 1).padStart(3, '0')}`);
     setFormKodeGuru('');
     setFormPeran('');
+    setFormNoWa('');
     setFormError(null);
     setFormMapelSabtu('-');
     setFormMapelAhad('-');
@@ -123,6 +126,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
     setFormKodeUnik(guru.kodeUnik || getTeacherQrCode(guru));
     setFormKodeGuru(guru.kodeGuru !== undefined && guru.kodeGuru !== null ? String(guru.kodeGuru) : '');
     setFormPeran(guru.peran || '');
+    setFormNoWa(guru.noWa || '');
     setFormError(null);
     setFormMapelSabtu(guru.mapelSabtu || '-');
     setFormMapelAhad(guru.mapelAhad || '-');
@@ -169,6 +173,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
               kodeUnik: formKodeUnik.trim() || getTeacherQrCode(m),
               kodeGuru: parsedKodeGuru,
               peran: cleanPeran,
+              noWa: formNoWa.trim() || undefined,
               mapelSabtu: formMapelSabtu.trim() || '-',
               mapelAhad: formMapelAhad.trim() || '-',
               mapelSenin: formMapelSenin.trim() || '-',
@@ -188,6 +193,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
         kodeUnik: formKodeUnik.trim() || `NA-GURU-${String(nextNo).padStart(3, '0')}`,
         kodeGuru: parsedKodeGuru,
         peran: cleanPeran,
+        noWa: formNoWa.trim() || undefined,
         mapelSabtu: formMapelSabtu.trim() || '-',
         mapelAhad: formMapelAhad.trim() || '-',
         mapelSenin: formMapelSenin.trim() || '-',
@@ -491,7 +497,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
                 <p className="text-[10px] text-slate-400 mt-0.5">Penetapan aturan jam datang &amp; evaluasi.</p>
               </div>
 
-              <div className="sm:col-span-2 lg:col-span-4">
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Kode Unik Barcode / QR ID
                 </label>
@@ -502,6 +508,20 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
                   onChange={(e) => setFormKodeUnik(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-mono font-bold text-slate-800 focus:ring-2 focus:ring-[#2F5597]"
                 />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nomor WhatsApp (Pengingat Mengajar)
+                </label>
+                <input
+                  type="tel"
+                  placeholder="Misal: 081234567890"
+                  value={formNoWa}
+                  onChange={(e) => setFormNoWa(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-mono font-bold text-slate-800 focus:ring-2 focus:ring-[#2F5597]"
+                />
+                <p className="text-[10px] text-slate-400 mt-0.5">Dipakai untuk pengingat WA pribadi 5 menit sebelum sesi mengajar.</p>
               </div>
             </div>
 
@@ -599,6 +619,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
                 <th className="px-3 py-3 text-center">Kode Guru</th>
                 <th className="px-3 py-3 text-center">Peran Presensi</th>
                 <th className="px-3 py-3 text-center">Kode QR ID</th>
+                <th className="px-3 py-3 text-center">No. WA</th>
                 <th className="px-3 py-3 text-center">Sabtu</th>
                 <th className="px-3 py-3 text-center">Ahad</th>
                 <th className="px-3 py-3 text-center">Senin</th>
@@ -648,6 +669,9 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
                     <span className="font-mono text-[11px] font-bold px-2 py-0.5 bg-blue-50 text-[#2F5597] border border-blue-200 rounded">
                       {m.kodeUnik || getTeacherQrCode(m)}
                     </span>
+                  </td>
+                  <td className="px-3 py-3 text-center whitespace-nowrap font-mono text-[11px] text-slate-700 tabular-nums">
+                    {m.noWa ? m.noWa : <span className="text-slate-300">-</span>}
                   </td>
                   <td className="px-3 py-3 text-center text-[11px]">{m.mapelSabtu}</td>
                   <td className="px-3 py-3 text-center text-[11px]">{m.mapelAhad}</td>

@@ -1,4 +1,4 @@
-import { AppSettings, AttendanceRuleMode, DataCutiRecord, DataSpRecord, JadwalSlot, KegiatanConfig, KegiatanLogRecord, KegiatanPanitiaItem, KegiatanPengawasSlot, LogPresensi, MasterGuruStaf, SpJenisDokumen, SpPenerbit, SpStatusTindakLanjut, SpTahap, StatusPresensi, TestApiResponse } from '../types';
+import { AppSettings, AttendanceRuleMode, DataCutiRecord, DataSpRecord, JadwalSlot, KegiatanConfig, KegiatanLogRecord, KegiatanPanitiaItem, KegiatanPengawasSlot, LogPresensi, MasterGuruStaf, PresensiMengajarRecord, SesiMengajar, SpJenisDokumen, SpPenerbit, SpStatusTindakLanjut, SpTahap, StatusPresensi, TestApiResponse } from '../types';
 import { DEFAULT_MASTER_GURU_STAF } from '../data/defaultMaster';
 import { DEFAULT_ASAS_CONFIG, OFFICIAL_ASAS_PANITIA, OFFICIAL_ASAS_PENGAWAS } from '../data/officialAsasData';
 import { parseAndFormat24hTime } from './timeUtils';
@@ -62,6 +62,19 @@ function doGet(e) {
       waGatewayStatus: getWaGatewayStatus(ss),
       reminder: remPreview
     });
+  } else if (action === 'mengajar') {
+    return createJsonResponse({
+      status: 'success',
+      mengajar: getMengajarLogsData(ss)
+    });
+  } else if (action === 'previewWaPersonal') {
+    var pDate = (e && e.parameter && e.parameter.tanggal) ? String(e.parameter.tanggal) : '';
+    var pSesi = (e && e.parameter && e.parameter.sesi) ? String(e.parameter.sesi) : '';
+    return createJsonResponse({
+      status: 'success',
+      waGatewayStatus: getWaGatewayStatus(ss),
+      preview: buildWaPersonalSessionDataGs(ss, pDate, pSesi, '')
+    });
   } else {
     var jAll = getJadwalData(ss);
     return createJsonResponse({
@@ -73,6 +86,7 @@ function doGet(e) {
       kegiatanPanitia: getKegiatanPanitiaData(ss),
       kegiatanJadwal: getKegiatanJadwalData(ss),
       kegiatanLogs: getKegiatanLogsData(ss),
+      mengajar: getMengajarLogsData(ss),
       settings: getSettingsData(ss),
       waGatewayStatus: getWaGatewayStatus(ss),
       jadwal: jAll.rows,
@@ -377,17 +391,20 @@ function doPost(e) {
         'No', 'Nama (Guru dan Staf)', 'Jabatan Struktural', 
         'Mapel Diampu - Sabtu', 'Mapel Diampu - Ahad', 'Mapel Diampu - Senin', 
         'Mapel Diampu - Selasa', 'Mapel Diampu - Rabu', 'Mapel Diampu - Kamis',
-        'Kode Guru', 'Peran Presensi'
+        'Kode Guru', 'Peran Presensi', 'No. WA'
       ]);
       
       for (var j = 0; j < masterData.length; j++) {
         var m = masterData[j];
+        var rawWaSeed = (m.noWa !== undefined && m.noWa !== null) ? String(m.noWa).trim() : '';
+        var safeWaSeed = rawWaSeed ? ("'" + rawWaSeed) : '';
         masterSheet.appendRow([
           m.no, m.nama, m.jabatan,
           m.mapelSabtu, m.mapelAhad, m.mapelSenin,
           m.mapelSelasa, m.mapelRabu, m.mapelKamis,
           (m.kodeGuru !== undefined && m.kodeGuru !== null) ? m.kodeGuru : '',
-          (m.peran !== undefined && m.peran !== null) ? m.peran : ''
+          (m.peran !== undefined && m.peran !== null) ? m.peran : '',
+          safeWaSeed
         ]);
       }
       return createJsonResponse({ status: 'success', message: 'Master data berhasil diperbarui di Google Sheets.' });
@@ -1326,15 +1343,52 @@ function doPost(e) {
         payload.targetDate ? String(payload.targetDate) : ''
       );
       return createJsonResponse(remRes);
+    } else if (action === 'saveMengajar') {
+      var mRec = payload.data || {};
+      if (!mRec.tanggal || !mRec.sesi || !mRec.kelas) {
+        return createJsonResponse({ status: 'error', message: 'Field tanggal, sesi, dan kelas wajib diisi.' });
+      }
+      var mSaveLock = LockService.getScriptLock();
+      mSaveLock.waitLock(10000);
+      try {
+        var savedMengajar = upsertMengajarLogGs(ss, mRec);
+        return createJsonResponse({
+          status: 'success',
+          data: savedMengajar,
+          message: 'Presensi mengajar ' + savedMengajar.kelas + ' (' + savedMengajar.sesi + ') tersimpan di Log_Presensi_Mengajar.'
+        });
+      } finally {
+        mSaveLock.releaseLock();
+      }
+    } else if (action === 'deleteMengajar') {
+      var mDelId = String(payload.id || '').trim();
+      if (!mDelId) return createJsonResponse({ status: 'error', message: 'ID wajib diisi.' });
+      var mDelLock = LockService.getScriptLock();
+      mDelLock.waitLock(10000);
+      try {
+        var mDelCount = deleteMengajarLogGs(ss, mDelId);
+        return createJsonResponse({ status: 'success', deleted: mDelCount, message: 'Log mengajar dihapus (' + mDelCount + ' baris).' });
+      } finally {
+        mDelLock.releaseLock();
+      }
+    } else if (action === 'sendWaPersonal') {
+      var pRes = kirimWaPribadiSesiSekarang(
+        payload.forceSend === true,
+        payload.tanggal ? String(payload.tanggal) : '',
+        payload.sesi ? String(payload.sesi) : '',
+        payload.appPublicUrl ? String(payload.appPublicUrl) : ''
+      );
+      return createJsonResponse(pRes);
     } else if (action === 'installAutoTriggers') {
       try {
         pasangTriggerAutoAlpaOtomatis();
         pasangTriggerPengingatWa0830();
+        pasangTriggerWaPribadiMengajar();
         return createJsonResponse({
           status: 'success',
           installed: true,
           waGatewayStatus: getWaGatewayStatus(ss),
-          message: 'Trigger otomatis Auto-Alpa & Pengingat WA (06:00, 08:30, 19:00 WIB) berhasil dipasang di Google Apps Script.'
+          message: 'Semua trigger otomatis (Auto-Alpa, Pengingat Grup WA 06:00/08:30/19:00, dan WA Pribadi Mengajar tiap 5 menit) berhasil dipasang.'
         });
       } catch (trigErr) {
         return createJsonResponse({
@@ -1752,10 +1806,25 @@ function pasangTriggerPengingatWa0830() {
   Logger.log('Trigger otomatis cekDanKirimPengingatWa0830 (setiap 15 menit, kirim 1x/hari tepat setelah pukul 08:30 WIB) berhasil diaktifkan.');
 }
 
+function pasangTriggerWaPribadiMengajar() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'cekDanKirimWaPribadiMengajar') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger('cekDanKirimWaPribadiMengajar')
+    .timeBased()
+    .everyMinutes(5)
+    .create();
+  Logger.log('Trigger otomatis cekDanKirimWaPribadiMengajar (setiap 5 menit, kirim 5 menit sebelum sesi dimulai) berhasil diaktifkan.');
+}
+
 function pasangkanSemuaTriggerOtomatis() {
   pasangTriggerAutoAlpaOtomatis();
   pasangTriggerPengingatWa0830();
-  Logger.log('Semua trigger otomatis (Auto-Alpa & Pengingat WA 06:00, 08:30, 19:00) berhasil diaktifkan.');
+  pasangTriggerWaPribadiMengajar();
+  Logger.log('Semua trigger otomatis (Auto-Alpa, Pengingat Grup WA 06:00/08:30/19:00, dan WA Pribadi Mengajar tiap 5 menit) berhasil diaktifkan.');
 }
 
 function getWaGatewayStatus(ss) {
@@ -1772,6 +1841,8 @@ function getWaGatewayStatus(ss) {
   var lastMorningStatus = String(props.getProperty('LAST_WA_MORNING_STATUS') || '').trim();
   var lastEveningDate = String(props.getProperty('LAST_WA_EVENING_DATE') || '').trim();
   var lastEveningStatus = String(props.getProperty('LAST_WA_EVENING_STATUS') || '').trim();
+  var lastPersonalDate = String(props.getProperty('LAST_WA_PERSONAL_DATE') || '').trim();
+  var lastPersonalStatus = String(props.getProperty('LAST_WA_PERSONAL_STATUS') || '').trim();
   var lastAutoDebug = String(props.getProperty('LAST_WA_AUTO_DEBUG') || '').trim();
 
   var effectiveUrl = gatewayUrl || (provider === 'fonnte' ? 'https://api.fonnte.com/send' : '');
@@ -1782,15 +1853,18 @@ function getWaGatewayStatus(ss) {
   }
 
   var waTriggerInstalled = null;
+  var waPersonalTriggerInstalled = null;
   var autoAlpaTriggerInstalled = null;
   var triggerCheckError = '';
   try {
     var triggers = ScriptApp.getProjectTriggers();
     waTriggerInstalled = false;
+    waPersonalTriggerInstalled = false;
     autoAlpaTriggerInstalled = false;
     for (var ti = 0; ti < triggers.length; ti++) {
       var fn = triggers[ti].getHandlerFunction();
       if (fn === 'cekDanKirimPengingatWa0830') waTriggerInstalled = true;
+      if (fn === 'cekDanKirimWaPribadiMengajar') waPersonalTriggerInstalled = true;
       if (fn === 'prosesAutoAlpaHarian') autoAlpaTriggerInstalled = true;
     }
   } catch (trigErr) {
@@ -1809,8 +1883,11 @@ function getWaGatewayStatus(ss) {
     lastMorningStatus: lastMorningStatus,
     lastEveningDate: lastEveningDate,
     lastEveningStatus: lastEveningStatus,
+    lastPersonalDate: lastPersonalDate,
+    lastPersonalStatus: lastPersonalStatus,
     lastAutoDebug: lastAutoDebug,
     waTriggerInstalled: waTriggerInstalled,
+    waPersonalTriggerInstalled: waPersonalTriggerInstalled,
     autoAlpaTriggerInstalled: autoAlpaTriggerInstalled,
     triggerCheckError: triggerCheckError
   };
@@ -2877,7 +2954,7 @@ function ensureSheets(ss) {
       'No', 'Nama (Guru dan Staf)', 'Jabatan Struktural', 
       'Mapel Diampu - Sabtu', 'Mapel Diampu - Ahad', 'Mapel Diampu - Senin', 
       'Mapel Diampu - Selasa', 'Mapel Diampu - Rabu', 'Mapel Diampu - Kamis',
-      'Kode Guru', 'Peran Presensi'
+      'Kode Guru', 'Peran Presensi', 'No. WA'
     ]);
   }
   
@@ -2914,6 +2991,523 @@ function ensureSheets(ss) {
   ensureKegiatanPanitiaSheet(ss);
   ensureKegiatanJadwalSheet(ss);
   ensureKegiatanLogSheet(ss);
+  ensureMengajarLogSheet(ss);
+}
+
+function ensureMengajarLogSheet(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return null;
+  var sh = findSheetFlexible(ss, ['Log_Presensi_Mengajar', 'Log Presensi Mengajar'], ['log_presensi_mengajar', 'presensi_mengajar']);
+  if (!sh) {
+    sh = ss.insertSheet('Log_Presensi_Mengajar');
+    sh.appendRow([
+      'ID', 'Timestamp', 'Tanggal', 'Hari', 'Sesi', 'Jam_Mulai', 'Jam_Selesai',
+      'Kelas', 'Mapel', 'Kode_Guru_Terjadwal', 'Nama_Guru_Terjadwal',
+      'Nama_Guru_Pengajar', 'Is_Pengganti', 'Pengganti_Untuk',
+      'Jam_Scan', 'Batas_Tepat_Waktu', 'Status', 'Materi',
+      'Siswa_Sakit', 'Siswa_Izin', 'Siswa_Alpa', 'Catatan',
+      'Koordinat_Lokasi', 'Metode'
+    ]);
+  }
+  return sh;
+}
+
+function normalizeSesiMengajarGs(sesi) {
+  var s = String(sesi || '').toLowerCase();
+  if (s.indexOf('iii-iv') > -1 || s.indexOf('3-4') > -1 || s.indexOf('iii - iv') > -1 || s.indexOf('3 - 4') > -1) return 'Jam III-IV';
+  if (s.indexOf('v-vi') > -1 || s.indexOf('5-6') > -1 || s.indexOf('v - vi') > -1 || s.indexOf('5 - 6') > -1) return 'Jam V-VI';
+  return 'Jam I-II';
+}
+
+function normalizeClassCompactGs(cls) {
+  var c = String(cls || '').trim().replace(/\\s+/g, '').toUpperCase();
+  c = c.replace(/^VIII/i, '8').replace(/^VII/i, '7').replace(/^IX/i, '9');
+  return c;
+}
+
+function normalizePhoneWaGs(raw) {
+  var digits = String(raw || '').replace(/\\D/g, '');
+  if (!digits) return '';
+  if (digits.charAt(0) === '0') {
+    digits = '62' + digits.substring(1);
+  } else if (digits.charAt(0) === '8') {
+    digits = '62' + digits;
+  } else if (digits.indexOf('62') !== 0 && digits.length >= 9 && digits.length <= 13) {
+    digits = '62' + digits;
+  }
+  if (digits.length < 10 || digits.length > 16) return '';
+  return digits;
+}
+
+function getMengajarLogsData(ss) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return [];
+  var sh = ensureMengajarLogSheet(ss);
+  if (!sh) return [];
+  var lastRow = sh.getLastRow();
+  if (lastRow <= 1) return [];
+  var rows = sh.getRange(2, 1, lastRow - 1, 24).getDisplayValues();
+  var result = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (!r[2] && !r[7]) continue;
+    var isPengganti = String(r[12] || '').toLowerCase() === 'true' || String(r[12] || '').toLowerCase() === 'ya';
+    result.push({
+      id: String(r[0] || ''),
+      timestamp: String(r[1] || ''),
+      tanggal: normalizeDateValue(r[2]) || String(r[2] || '').trim(),
+      hari: String(r[3] || ''),
+      sesi: normalizeSesiMengajarGs(r[4]),
+      jamMulai: String(r[5] || '').replace(/^'/, ''),
+      jamSelesai: String(r[6] || '').replace(/^'/, ''),
+      kelas: String(r[7] || '').trim().toUpperCase(),
+      mapel: String(r[8] || ''),
+      kodeGuruTerjadwal: r[9] ? (parseInt(String(r[9]), 10) || undefined) : undefined,
+      namaGuruTerjadwal: String(r[10] || ''),
+      namaGuruPengajar: String(r[11] || ''),
+      isPengganti: isPengganti,
+      penggantiUntuk: String(r[13] || ''),
+      jamScan: String(r[14] || '').replace(/^'/, ''),
+      batasTepatWaktu: String(r[15] || '').replace(/^'/, ''),
+      status: String(r[16] || 'Tepat Waktu'),
+      materi: String(r[17] || ''),
+      siswaSakit: parseInt(String(r[18] || '0'), 10) || 0,
+      siswaIzin: parseInt(String(r[19] || '0'), 10) || 0,
+      siswaAlpa: parseInt(String(r[20] || '0'), 10) || 0,
+      catatan: String(r[21] || ''),
+      koordinatLokasi: String(r[22] || ''),
+      metode: String(r[23] || 'QR Kelas + GPS')
+    });
+  }
+  return result;
+}
+
+function upsertMengajarLogGs(ss, rec) {
+  var sh = ensureMengajarLogSheet(ss);
+  var tz = getSchoolTimeZone(ss);
+  var nowStr = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm:ss');
+  var tanggal = normalizeDateValue(rec.tanggal) || String(rec.tanggal || '').trim();
+  var sesi = normalizeSesiMengajarGs(rec.sesi);
+  var kelas = String(rec.kelas || '').trim().toUpperCase();
+  var recId = String(rec.id || ('MJR-' + tanggal + '-' + sesi.replace(/[^A-Za-z0-9]/g, '') + '-' + normalizeClassCompactGs(kelas)));
+  var rowValues = [
+    recId,
+    rec.timestamp ? String(rec.timestamp) : nowStr,
+    tanggal,
+    String(rec.hari || ''),
+    sesi,
+    rec.jamMulai ? ("'" + String(rec.jamMulai)) : '',
+    rec.jamSelesai ? ("'" + String(rec.jamSelesai)) : '',
+    kelas,
+    String(rec.mapel || ''),
+    rec.kodeGuruTerjadwal ? Number(rec.kodeGuruTerjadwal) : '',
+    String(rec.namaGuruTerjadwal || ''),
+    String(rec.namaGuruPengajar || ''),
+    rec.isPengganti ? 'Ya' : 'Tidak',
+    String(rec.penggantiUntuk || ''),
+    rec.jamScan ? ("'" + String(rec.jamScan)) : '',
+    rec.batasTepatWaktu ? ("'" + String(rec.batasTepatWaktu)) : '',
+    String(rec.status || 'Tepat Waktu'),
+    String(rec.materi || ''),
+    parseInt(String(rec.siswaSakit || '0'), 10) || 0,
+    parseInt(String(rec.siswaIzin || '0'), 10) || 0,
+    parseInt(String(rec.siswaAlpa || '0'), 10) || 0,
+    String(rec.catatan || ''),
+    String(rec.koordinatLokasi || ''),
+    String(rec.metode || 'QR Kelas + GPS')
+  ];
+
+  var lastRow = sh.getLastRow();
+  var matchRow = -1;
+  if (lastRow > 1) {
+    var existing = sh.getRange(2, 1, lastRow - 1, 8).getDisplayValues();
+    var targetCompact = normalizeClassCompactGs(kelas);
+    for (var i = 0; i < existing.length; i++) {
+      var eId = String(existing[i][0] || '').trim();
+      var eTgl = normalizeDateValue(existing[i][2]) || String(existing[i][2] || '').trim();
+      var eSesi = normalizeSesiMengajarGs(existing[i][4]);
+      var eKelas = normalizeClassCompactGs(existing[i][7]);
+      if (eId === recId || (eTgl === tanggal && eSesi === sesi && eKelas === targetCompact)) {
+        matchRow = i + 2;
+        break;
+      }
+    }
+  }
+  if (matchRow > 0) {
+    sh.getRange(matchRow, 1, 1, 24).setValues([rowValues]);
+  } else {
+    sh.appendRow(rowValues);
+  }
+  return {
+    id: recId,
+    timestamp: rowValues[1],
+    tanggal: tanggal,
+    hari: rowValues[3],
+    sesi: sesi,
+    jamMulai: String(rec.jamMulai || ''),
+    jamSelesai: String(rec.jamSelesai || ''),
+    kelas: kelas,
+    mapel: rowValues[8],
+    kodeGuruTerjadwal: rec.kodeGuruTerjadwal ? Number(rec.kodeGuruTerjadwal) : undefined,
+    namaGuruTerjadwal: rowValues[10],
+    namaGuruPengajar: rowValues[11],
+    isPengganti: Boolean(rec.isPengganti),
+    penggantiUntuk: rowValues[13],
+    jamScan: String(rec.jamScan || ''),
+    batasTepatWaktu: String(rec.batasTepatWaktu || ''),
+    status: rowValues[16],
+    materi: rowValues[17],
+    siswaSakit: rowValues[18],
+    siswaIzin: rowValues[19],
+    siswaAlpa: rowValues[20],
+    catatan: rowValues[21],
+    koordinatLokasi: rowValues[22],
+    metode: rowValues[23]
+  };
+}
+
+function deleteMengajarLogGs(ss, id) {
+  var sh = ensureMengajarLogSheet(ss);
+  var lastRow = sh.getLastRow();
+  if (lastRow <= 1) return 0;
+  var ids = sh.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+  var deleted = 0;
+  for (var i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0] || '').trim() === id) {
+      sh.deleteRow(i + 2);
+      deleted++;
+    }
+  }
+  return deleted;
+}
+
+function sendWaPersonalToPhone(ss, rawPhone, messageText, meta) {
+  var phone = normalizePhoneWaGs(rawPhone);
+  if (!phone) {
+    return { status: 'error', sent: false, message: 'Nomor WA tidak valid atau kosong.' };
+  }
+  var props = PropertiesService.getScriptProperties();
+  var cfg = (ss ? getSettingsData(ss) : null) || {};
+  var provider = String(props.getProperty('WA_GATEWAY_PROVIDER') || cfg.waGatewayProvider || 'fonnte').trim().toLowerCase();
+  var gatewayUrl = String(props.getProperty('WA_GATEWAY_URL') || cfg.waGatewayUrl || '').trim();
+  var token = String(props.getProperty('WA_GATEWAY_TOKEN') || '').trim();
+
+  if (!gatewayUrl && provider === 'fonnte') {
+    gatewayUrl = 'https://api.fonnte.com/send';
+  }
+  if (!gatewayUrl) {
+    return { status: 'error', sent: false, message: 'URL WA Gateway belum dikonfigurasi.' };
+  }
+  if (provider !== 'webhook' && !token) {
+    return { status: 'error', sent: false, message: 'WA_GATEWAY_TOKEN belum diisi di Script Properties.' };
+  }
+
+  var options = {
+    method: 'post',
+    muteHttpExceptions: true
+  };
+  if (provider === 'fonnte') {
+    options.headers = { Authorization: token };
+    options.payload = { target: phone, message: messageText };
+  } else if (provider === 'wablas') {
+    options.headers = { Authorization: token };
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify({ phone: phone, message: messageText, isGroup: false });
+  } else {
+    if (token) options.headers = { Authorization: 'Bearer ' + token };
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify({
+      target: phone,
+      phone: phone,
+      isGroup: false,
+      message: messageText,
+      meta: meta || {}
+    });
+  }
+
+  try {
+    var response = UrlFetchApp.fetch(gatewayUrl, options);
+    var code = response.getResponseCode();
+    var body = response.getContentText();
+    var ok = code >= 200 && code < 300;
+    var parsed = null;
+    try { parsed = JSON.parse(body); } catch (e) {}
+    if (ok && parsed && parsed.status === false) ok = false;
+    var reason = parsed && (parsed.reason || parsed.message) ? String(parsed.reason || parsed.message) : body;
+    return { status: ok ? 'success' : 'error', sent: ok, message: ok ? 'Terkirim ke ' + phone : ('HTTP ' + code + ': ' + reason) };
+  } catch (err) {
+    return { status: 'error', sent: false, message: 'Gagal kirim WA: ' + String(err) };
+  }
+}
+
+function getMengajarSessionsMetaGs() {
+  return [
+    { sesi: 'Jam I-II', jamMulai: '07:30', jamSelesai: '08:30', startMins: 450 },
+    { sesi: 'Jam III-IV', jamMulai: '08:30', jamSelesai: '09:30', startMins: 510 },
+    { sesi: 'Jam V-VI', jamMulai: '10:00', jamSelesai: '11:00', startMins: 600 }
+  ];
+}
+
+function buildWaPersonalSessionDataGs(ss, targetISO, targetSesi, customAppUrl) {
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet();
+  var cfg = getSettingsData(ss) || {};
+  var nowParts = getJakartaNowParts(ss);
+  var iso = targetISO && String(targetISO).trim() ? String(targetISO).trim() : nowParts.todayISO;
+  var hariNames = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  var dateObj = new Date(iso + 'T12:00:00+07:00');
+  var hari = hariNames[dateObj.getDay()];
+
+  var leadMenit = parseInt(String(cfg.waPersonalLeadMenit || '5'), 10);
+  if (isNaN(leadMenit) || leadMenit < 0) leadMenit = 5;
+  var toleransiMenit = parseInt(String(cfg.mengajarToleransiMenit || '15'), 10);
+  if (isNaN(toleransiMenit) || toleransiMenit < 0) toleransiMenit = 15;
+
+  var sessions = getMengajarSessionsMetaGs();
+  var chosenMeta = sessions[0];
+  if (targetSesi) {
+    var normSesi = normalizeSesiMengajarGs(targetSesi);
+    for (var si = 0; si < sessions.length; si++) {
+      if (sessions[si].sesi === normSesi) { chosenMeta = sessions[si]; break; }
+    }
+  } else {
+    var nm = nowParts.nowMins;
+    if (nm >= 8 * 60 + 25 && nm < 9 * 60 + 55) chosenMeta = sessions[1];
+    else if (nm >= 9 * 60 + 55) chosenMeta = sessions[2];
+  }
+
+  if (hari === 'Jumat' || isHolidayDateGs(iso, cfg)) {
+    return { isHoliday: true, tanggal: iso, hari: hari, sesi: chosenMeta.sesi, eligible: [], excluded: [] };
+  }
+
+  var activeYear = String(cfg.jadwalTahunAjaran || '').trim();
+  var activeSem = String(cfg.jadwalSemester || '').trim();
+  var jData = getJadwalData(ss);
+  var allSlots = jData.rows || [];
+  var termSlots = allSlots.filter(function(s) {
+    if (activeYear && activeSem) {
+      return String(s.tahunAjaran || '').trim().toLowerCase() === activeYear.toLowerCase() &&
+             String(s.semester || '').trim().toLowerCase() === activeSem.toLowerCase();
+    }
+    return true;
+  });
+  if (termSlots.length === 0) termSlots = allSlots;
+
+  var sessionSlots = termSlots.filter(function(s) {
+    return String(s.hari || '').trim().toLowerCase() === hari.toLowerCase() &&
+           normalizeSesiMengajarGs(s.sesi) === chosenMeta.sesi;
+  });
+
+  var masterList = getMasterData(ss);
+  var dailyLogs = getLogData(ss).filter(function(l) { return l.tanggal === iso; });
+  var cutiList = getCutiData(ss).filter(function(c) {
+    return String(c.statusPengajuan || '').toLowerCase() === 'aktif' &&
+           c.tanggalMulai <= iso && c.tanggalSelesai >= iso;
+  });
+  var mengajarLogs = getMengajarLogsData(ss).filter(function(r) {
+    return r.tanggal === iso && normalizeSesiMengajarGs(r.sesi) === chosenMeta.sesi;
+  });
+
+  var batasTepatWaktu = formatMinutesGs(chosenMeta.startMins + toleransiMenit);
+  var appBase = String(customAppUrl || cfg.waAppPublicUrl || 'https://wibisono85.github.io/PRESENSI/').replace(/\\/?$/, '/');
+  var qrSecret = String(cfg.schoolQrSecret || 'SMP-NA-PRESENSI-2026');
+
+  var eligible = [];
+  var excluded = [];
+  var seen = {};
+
+  for (var i = 0; i < sessionSlots.length; i++) {
+    var slot = sessionSlots[i];
+    var masterMatch = null;
+    for (var mi = 0; mi < masterList.length; mi++) {
+      var m = masterList[mi];
+      if (slot.kodeGuru && m.kodeGuru && Number(m.kodeGuru) === Number(slot.kodeGuru)) {
+        masterMatch = m; break;
+      }
+      if (normalizeKegiatanKeyGs(m.nama) === normalizeKegiatanKeyGs(slot.namaGuru)) {
+        masterMatch = m; break;
+      }
+    }
+    var nama = masterMatch ? masterMatch.nama : String(slot.namaGuru || '-');
+    var key = normalizeKegiatanKeyGs(nama) || String(slot.kodeGuru || nama);
+    if (seen[key]) continue;
+    seen[key] = true;
+
+    var kelas = String(slot.kelas || '').trim().toUpperCase();
+    var mapel = String(slot.namaMapel || slot.kodeMapel || '-');
+
+    // 1. Sudah scan masuk kelas?
+    var alreadyScanned = false;
+    for (var rIdx = 0; rIdx < mengajarLogs.length; rIdx++) {
+      var mr = mengajarLogs[rIdx];
+      if (normalizeClassCompactGs(mr.kelas) === normalizeClassCompactGs(kelas) ||
+          normalizeKegiatanKeyGs(mr.namaGuruTerjadwal) === key ||
+          normalizeKegiatanKeyGs(mr.namaGuruPengajar) === key) {
+        alreadyScanned = true;
+        excluded.push({ nama: nama, kelas: kelas, mapel: mapel, alasan: 'Sudah scan kelas (' + mr.jamScan + ' WIB)' });
+        break;
+      }
+    }
+    if (alreadyScanned) continue;
+
+    // 2. Cuti aktif?
+    var activeCuti = null;
+    for (var ci = 0; ci < cutiList.length; ci++) {
+      if (normalizeKegiatanKeyGs(cutiList[ci].nama) === key) {
+        activeCuti = cutiList[ci]; break;
+      }
+    }
+    if (activeCuti) {
+      excluded.push({ nama: nama, kelas: kelas, mapel: mapel, alasan: 'Cuti (' + activeCuti.jenisCuti + ')' });
+      continue;
+    }
+
+    // 3. Izin / Sakit / Dinas Luar / Alpa di Log_Presensi hari ini?
+    var excuseStatus = '';
+    for (var li = 0; li < dailyLogs.length; li++) {
+      if (normalizeKegiatanKeyGs(dailyLogs[li].nama) === key) {
+        var st = String(dailyLogs[li].status || '').trim();
+        if (st === 'Cuti' || st === 'Izin' || st === 'Sakit' || st === 'Dinas Luar' || st.indexOf('Alpa') === 0) {
+          excuseStatus = st;
+        }
+        break;
+      }
+    }
+    if (excuseStatus) {
+      excluded.push({ nama: nama, kelas: kelas, mapel: mapel, alasan: excuseStatus });
+      continue;
+    }
+
+    // 4. Nomor WA tersedia?
+    var phone = masterMatch ? normalizePhoneWaGs(masterMatch.noWa) : '';
+    if (!phone) {
+      excluded.push({ nama: nama, kelas: kelas, mapel: mapel, alasan: 'No. WA belum diisi di Master' });
+      continue;
+    }
+
+    var directLink = appBase + '?action=kelas&kelas=' + encodeURIComponent(kelas) + '&token=' + encodeURIComponent(qrSecret);
+    var msgLines = [
+      "Assalamu'alaikum Wr. Wb.",
+      'Yth. *' + nama + '*,',
+      '',
+      'Pengingat mengajar *' + leadMenit + ' menit lagi*:',
+      '• Sesi: *' + chosenMeta.sesi + '* (' + chosenMeta.jamMulai + '–' + chosenMeta.jamSelesai + ' WIB)',
+      '• Kelas: *' + kelas + '*',
+      '• Mapel: *' + mapel + '*',
+      '• Batas tepat waktu: *' + batasTepatWaktu + ' WIB* (toleransi ' + toleransiMenit + ' menit)',
+      '',
+      'Saat tiba di kelas, silakan scan *QR Kelas ' + kelas + '* dan isi jurnal singkat melalui aplikasi:',
+      directLink,
+      '',
+      'Terima kasih. _Sistem Presensi Mengajar SMP Nurul Abror Al-Robbaniyin_'
+    ];
+
+    eligible.push({
+      nama: nama,
+      key: key,
+      noWa: phone,
+      kelas: kelas,
+      mapel: mapel,
+      sesi: chosenMeta.sesi,
+      jamMulai: chosenMeta.jamMulai,
+      jamSelesai: chosenMeta.jamSelesai,
+      batasTepatWaktu: batasTepatWaktu,
+      pesan: msgLines.join('\\n')
+    });
+  }
+
+  return {
+    isHoliday: false,
+    tanggal: iso,
+    hari: hari,
+    sesi: chosenMeta.sesi,
+    batasTepatWaktu: batasTepatWaktu,
+    eligible: eligible,
+    excluded: excluded
+  };
+}
+
+function kirimWaPribadiSesiSekarang(forceSend, targetISO, targetSesi, customAppUrl) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return { status: 'error', sentCount: 0, message: 'Spreadsheet tidak ditemukan.' };
+  var props = PropertiesService.getScriptProperties();
+  var tz = getSchoolTimeZone(ss);
+  var jamLog = Utilities.formatDate(new Date(), tz, 'HH:mm:ss');
+  var data = buildWaPersonalSessionDataGs(ss, targetISO, targetSesi, customAppUrl);
+  if (data.isHoliday && !forceSend) {
+    return { status: 'success', sentCount: 0, skippedCount: 0, message: 'Hari libur, tidak ada pengingat WA pribadi.', eligibleCount: 0, excludedCount: 0 };
+  }
+  var sesiSlug = String(data.sesi || '').replace(/[^A-Za-z0-9]/g, '');
+  var sentCount = 0;
+  var skippedCount = 0;
+  var failCount = 0;
+  var lastErr = '';
+
+  for (var i = 0; i < data.eligible.length; i++) {
+    var item = data.eligible[i];
+    var dedupKey = 'WA_PERSONAL_SENT_' + data.tanggal + '_' + sesiSlug + '_' + item.key;
+    if (!forceSend && props.getProperty(dedupKey) === '1') {
+      skippedCount++;
+      continue;
+    }
+    var res = sendWaPersonalToPhone(ss, item.noWa, item.pesan, {
+      tanggal: data.tanggal, sesi: data.sesi, kelas: item.kelas, nama: item.nama
+    });
+    if (res.sent) {
+      sentCount++;
+      props.setProperty(dedupKey, '1');
+    } else {
+      failCount++;
+      lastErr = res.message;
+    }
+    if (i < data.eligible.length - 1) {
+      Utilities.sleep(1500);
+    }
+  }
+
+  var summaryMsg = (forceSend ? '[Manual] ' : '[Otomatis] ') + data.sesi + ' (' + data.tanggal + ' ' + jamLog + ' WIB): ' +
+    sentCount + ' terkirim, ' + skippedCount + ' dilewati (sudah terkirim), ' +
+    data.excluded.length + ' dikecualikan' + (failCount > 0 ? (', ' + failCount + ' gagal (' + lastErr + ')') : '') + '.';
+  props.setProperty('LAST_WA_PERSONAL_DATE', data.tanggal);
+  props.setProperty('LAST_WA_PERSONAL_STATUS', summaryMsg);
+
+  return {
+    status: failCount > 0 && sentCount === 0 ? 'error' : 'success',
+    sentCount: sentCount,
+    skippedCount: skippedCount,
+    failCount: failCount,
+    excludedCount: data.excluded.length,
+    message: summaryMsg
+  };
+}
+
+function cekDanKirimWaPribadiMengajar() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return 0;
+  ensureSheets(ss);
+  var cfg = getSettingsData(ss) || {};
+  var enabled = String(cfg.waPersonalEnabled || 'true').toLowerCase() !== 'false';
+  if (!enabled) return 0;
+
+  var nowParts = getJakartaNowParts(ss);
+  var todayISO = nowParts.todayISO;
+  var nowMins = nowParts.nowMins;
+  if (nowParts.hariIni === 'Jumat' || isHolidayDateGs(todayISO, cfg)) return 0;
+
+  var leadMenit = parseInt(String(cfg.waPersonalLeadMenit || '5'), 10);
+  if (isNaN(leadMenit) || leadMenit < 0) leadMenit = 5;
+
+  var sessions = getMengajarSessionsMetaGs();
+  var totalSent = 0;
+  for (var i = 0; i < sessions.length; i++) {
+    var meta = sessions[i];
+    var fireStart = meta.startMins - leadMenit;
+    var fireEnd = meta.startMins + 10;
+    if (nowMins >= fireStart && nowMins <= fireEnd) {
+      var res = kirimWaPribadiSesiSekarang(false, todayISO, meta.sesi, '');
+      totalSent += (res.sentCount || 0);
+    }
+  }
+  return totalSent;
 }
 
 function ensureKegiatanPanitiaSheet(ss) {
@@ -3439,6 +4033,10 @@ function getMasterData(ss) {
   var colKamis = headerRow.findIndex(function(h) { return h.indexOf('kamis') > -1; });
   var colKodeGuru = headerRow.findIndex(function(h) { return h.indexOf('kode guru') > -1; });
   var colPeran = headerRow.findIndex(function(h) { return h.indexOf('peran') > -1; });
+  var colNoWa = headerRow.findIndex(function(h) {
+    return h.indexOf('no. wa') > -1 || h.indexOf('no wa') > -1 || h.indexOf('whatsapp') > -1 ||
+           h === 'wa' || h.indexOf('no hp') > -1 || h.indexOf('no. hp') > -1 || h.indexOf('telepon') > -1;
+  });
 
   if (colNama === -1) colNama = 1;
   if (colJabatan === -1) colJabatan = 2;
@@ -3460,6 +4058,7 @@ function getMasterData(ss) {
       var numKodeGuru = rawKodeGuru ? parseInt(rawKodeGuru, 10) : '';
       if (typeof numKodeGuru === 'number' && isNaN(numKodeGuru)) numKodeGuru = '';
       var peranVal = colPeran > -1 && r[colPeran] !== undefined ? String(r[colPeran]).trim() : '';
+      var noWaVal = colNoWa > -1 && r[colNoWa] !== undefined ? String(r[colNoWa]).replace(/^'/, '').trim() : '';
 
       result.push({
         no: r[colNo] || i,
@@ -3467,6 +4066,7 @@ function getMasterData(ss) {
         jabatan: String(r[colJabatan] || '-'),
         kodeGuru: numKodeGuru,
         peran: peranVal,
+        noWa: noWaVal,
         mapelSabtu: String(r[colSabtu] || '-'),
         mapelAhad: String(r[colAhad] || '-'),
         mapelSenin: String(r[colSenin] || '-'),
@@ -4500,7 +5100,7 @@ function onOpen(e) {
       .addItem('📥 Impor Jadwal_SIAP_SALIN → Jadwal_Pelajaran', 'menuImporJadwalSiapSalin')
       .addSeparator()
       .addItem('⚙️ Siapkan / Cek Semua Sheet Database', 'menuSetupDanCekDatabase')
-      .addItem('⚡ Aktifkan Semua Trigger Otomatis (WA & Auto-Alpa)', 'menuPasangkanSemuaTrigger')
+      .addItem('⚡ Aktifkan Semua Trigger Otomatis (WA Grup, WA Pribadi & Auto-Alpa)', 'menuPasangkanSemuaTrigger')
       .addToUi();
   } catch (err) {
     Logger.log('onOpen menu skip: ' + String(err));
@@ -4687,6 +5287,10 @@ const STORAGE_KEY_KEGIATAN_PANITIA = 'smp_nurul_abror_kegiatan_panitia_v1';
 const STORAGE_KEY_KEGIATAN_JADWAL = 'smp_nurul_abror_kegiatan_jadwal_v1';
 const STORAGE_KEY_KEGIATAN_LOGS = 'smp_nurul_abror_kegiatan_logs_v1';
 const STORAGE_KEY_HAS_REMOTE_KEGIATAN = 'smp_nurul_abror_has_remote_kegiatan_v1';
+const STORAGE_KEY_MENGAJAR_LOGS = 'smp_nurul_abror_mengajar_logs_v1';
+const STORAGE_KEY_WA_PERSONAL_ENABLED = 'smp_nurul_abror_wa_personal_enabled_v1';
+const STORAGE_KEY_WA_PERSONAL_LEAD = 'smp_nurul_abror_wa_personal_lead_v1';
+const STORAGE_KEY_MENGAJAR_TOLERANSI = 'smp_nurul_abror_mengajar_toleransi_v1';
 
 export const DEFAULT_WHATSAPP_GROUP_URL = 'https://chat.whatsapp.com/B8rLv6MTwFeHVf8Ejm70jC';
 export const DEFAULT_APP_PUBLIC_URL = 'https://wibisono85.github.io/PRESENSI/';
@@ -4717,8 +5321,11 @@ export interface WaGatewayStatus {
   lastMorningStatus?: string;
   lastEveningDate?: string;
   lastEveningStatus?: string;
+  lastPersonalDate?: string;
+  lastPersonalStatus?: string;
   lastAutoDebug?: string;
   waTriggerInstalled?: boolean | null;
+  waPersonalTriggerInstalled?: boolean | null;
   autoAlpaTriggerInstalled?: boolean | null;
   triggerCheckError?: string;
 }
@@ -4967,6 +5574,13 @@ export function getStoredSettings(): AppSettings {
   const waAppPublicUrl = resolveAppPublicUrl(
     typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_WA_APP_URL) || undefined : undefined
   );
+  const waPersonalEnabled = typeof window !== 'undefined'
+    ? localStorage.getItem(STORAGE_KEY_WA_PERSONAL_ENABLED) !== 'false'
+    : true;
+  const rawLead = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_WA_PERSONAL_LEAD) : null;
+  const waPersonalLeadMenit = rawLead !== null && !isNaN(parseInt(rawLead, 10)) ? Math.max(0, parseInt(rawLead, 10)) : 5;
+  const rawTol = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_MENGAJAR_TOLERANSI) : null;
+  const mengajarToleransiMenit = rawTol !== null && !isNaN(parseInt(rawTol, 10)) ? Math.max(0, parseInt(rawTol, 10)) : 15;
 
   const rawKegiatanCfg = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_KEGIATAN_CONFIG) : null;
   let kegiatanConfig: KegiatanConfig = { ...DEFAULT_ASAS_CONFIG };
@@ -5019,6 +5633,9 @@ export function getStoredSettings(): AppSettings {
     waGatewayUrl,
     waGroupId,
     waAppPublicUrl,
+    waPersonalEnabled,
+    waPersonalLeadMenit,
+    mengajarToleransiMenit,
     kegiatanConfig
   };
 }
@@ -5065,6 +5682,9 @@ export function saveStoredSettings(settings: Partial<AppSettings>) {
   if (settings.waGatewayUrl !== undefined) localStorage.setItem(STORAGE_KEY_WA_GATEWAY_URL, settings.waGatewayUrl.trim());
   if (settings.waGroupId !== undefined) localStorage.setItem(STORAGE_KEY_WA_GROUP_ID, settings.waGroupId.trim());
   if (settings.waAppPublicUrl !== undefined) localStorage.setItem(STORAGE_KEY_WA_APP_URL, settings.waAppPublicUrl.trim());
+  if (settings.waPersonalEnabled !== undefined) localStorage.setItem(STORAGE_KEY_WA_PERSONAL_ENABLED, String(settings.waPersonalEnabled));
+  if (settings.waPersonalLeadMenit !== undefined) localStorage.setItem(STORAGE_KEY_WA_PERSONAL_LEAD, String(settings.waPersonalLeadMenit));
+  if (settings.mengajarToleransiMenit !== undefined) localStorage.setItem(STORAGE_KEY_MENGAJAR_TOLERANSI, String(settings.mengajarToleransiMenit));
   if (settings.kegiatanConfig !== undefined) localStorage.setItem(STORAGE_KEY_KEGIATAN_CONFIG, JSON.stringify(settings.kegiatanConfig));
 }
 
@@ -5287,6 +5907,17 @@ function parseRemoteSettings(raw: Record<string, any>): Partial<AppSettings> {
   if (raw.waAppPublicUrl !== undefined) {
     result.waAppPublicUrl = resolveAppPublicUrl(String(raw.waAppPublicUrl));
   }
+  if (raw.waPersonalEnabled !== undefined) {
+    result.waPersonalEnabled = raw.waPersonalEnabled === true || String(raw.waPersonalEnabled).toLowerCase() === 'true';
+  }
+  if (raw.waPersonalLeadMenit !== undefined) {
+    const parsedLead = parseInt(String(raw.waPersonalLeadMenit), 10);
+    if (!isNaN(parsedLead) && parsedLead >= 0) result.waPersonalLeadMenit = parsedLead;
+  }
+  if (raw.mengajarToleransiMenit !== undefined) {
+    const parsedTol = parseInt(String(raw.mengajarToleransiMenit), 10);
+    if (!isNaN(parsedTol) && parsedTol >= 0) result.mengajarToleransiMenit = parsedTol;
+  }
   if (raw.kegiatanConfig !== undefined) {
     try {
       const parsed = typeof raw.kegiatanConfig === 'string' ? JSON.parse(raw.kegiatanConfig) : raw.kegiatanConfig;
@@ -5476,6 +6107,7 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
   kegiatanJadwal?: KegiatanPengawasSlot[];
   kegiatanLogs?: KegiatanLogRecord[];
   hasRemoteKegiatanSheet?: boolean;
+  mengajarLogs?: PresensiMengajarRecord[];
   settings?: Partial<AppSettings>;
   waGatewayStatus?: WaGatewayStatus;
   jadwal?: JadwalSlot[];
@@ -5499,6 +6131,7 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
       kegiatanJadwal: getLocalKegiatanJadwal(),
       kegiatanLogs: getLocalKegiatanLogs(),
       hasRemoteKegiatanSheet: false,
+      mengajarLogs: getLocalMengajarLogs(),
       jadwal: getLocalJadwal(),
       message: 'Mode Demo/Lokal (Belum ada URL Apps Script)'
     };
@@ -5623,6 +6256,12 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
       if (Array.isArray(json.kegiatanLogs)) {
         saveLocalKegiatanLogs(kegiatanLogs);
       }
+      const mengajarLogs: PresensiMengajarRecord[] = Array.isArray(json.mengajar)
+        ? json.mengajar
+        : getLocalMengajarLogs();
+      if (Array.isArray(json.mengajar)) {
+        saveLocalMengajarLogs(mengajarLogs);
+      }
 
       return {
         success: true,
@@ -5636,6 +6275,7 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         kegiatanJadwal,
         kegiatanLogs,
         hasRemoteKegiatanSheet: hasRemoteKegiatan,
+        mengajarLogs,
         settings: remoteSettings,
         waGatewayStatus: json.waGatewayStatus,
         jadwal,
@@ -5661,6 +6301,7 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
         kegiatanJadwal: getLocalKegiatanJadwal(),
         kegiatanLogs: getLocalKegiatanLogs(),
         hasRemoteKegiatanSheet: false,
+        mengajarLogs: getLocalMengajarLogs(),
         jadwal: getLocalJadwal(),
         message: errMsg
       };
@@ -5679,6 +6320,7 @@ export async function fetchRemoteData(webAppUrl: string): Promise<{
       kegiatanJadwal: getLocalKegiatanJadwal(),
       kegiatanLogs: getLocalKegiatanLogs(),
       hasRemoteKegiatanSheet: false,
+      mengajarLogs: getLocalMengajarLogs(),
       jadwal: getLocalJadwal(),
       message: `Koneksi ke Apps Script gagal: ${err.message || 'CORS / Network Error'}. Menggunakan data lokal.`
     };
@@ -7239,6 +7881,186 @@ export async function deleteKegiatanLogRemote(
     return { success: true, message: json?.message || 'Dihapus dari browser.' };
   } catch {
     return { success: true, message: 'Dihapus dari browser.' };
+  }
+}
+
+// ============================================================
+// PRESENSI MENGAJAR (JURNAL KELAS 16 ROMBEL) & WA PRIBADI
+// ============================================================
+
+export function getLocalMengajarLogs(): PresensiMengajarRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_MENGAJAR_LOGS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalMengajarLogs(logs: PresensiMengajarRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(STORAGE_KEY_MENGAJAR_LOGS, JSON.stringify(logs));
+  } catch (e) {
+    console.warn('Gagal menyimpan cache presensi mengajar lokal:', e);
+  }
+}
+
+export async function postSaveMengajar(
+  webAppUrl: string,
+  record: PresensiMengajarRecord
+): Promise<{ success: boolean; syncedToSheet: boolean; data?: PresensiMengajarRecord; message: string }> {
+  const current = getLocalMengajarLogs();
+  const matchIdx = current.findIndex(
+    (r) =>
+      r.id === record.id ||
+      (r.tanggal === record.tanggal &&
+        r.sesi === record.sesi &&
+        r.kelas.trim().toUpperCase() === record.kelas.trim().toUpperCase())
+  );
+  const next = [...current];
+  if (matchIdx >= 0) next[matchIdx] = record;
+  else next.unshift(record);
+  saveLocalMengajarLogs(next);
+
+  if (!webAppUrl) {
+    return {
+      success: true,
+      syncedToSheet: false,
+      data: record,
+      message: 'Presensi mengajar tersimpan di browser (URL Apps Script belum diatur).'
+    };
+  }
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'saveMengajar', data: record })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      return {
+        success: true,
+        syncedToSheet: true,
+        data: json.data || record,
+        message: json.message || 'Tersimpan di sheet Log_Presensi_Mengajar.'
+      };
+    }
+    return {
+      success: true,
+      syncedToSheet: false,
+      data: record,
+      message: json?.message || 'Tersimpan lokal (perbarui Code.gs & Deploy Versi Baru untuk sinkronisasi).'
+    };
+  } catch (err: any) {
+    return {
+      success: true,
+      syncedToSheet: false,
+      data: record,
+      message: `Tersimpan lokal (${err.message || 'Error jaringan'}).`
+    };
+  }
+}
+
+export async function deleteMengajarRemote(
+  webAppUrl: string,
+  id: string
+): Promise<{ success: boolean; message: string }> {
+  saveLocalMengajarLogs(getLocalMengajarLogs().filter((r) => r.id !== id));
+  if (!webAppUrl) return { success: true, message: 'Dihapus secara lokal.' };
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'deleteMengajar', id })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json && json.status === 'success') {
+      return { success: true, message: json.message || 'Data mengajar dihapus dari Google Sheets.' };
+    }
+    return { success: true, message: json?.message || 'Dihapus dari browser.' };
+  } catch {
+    return { success: true, message: 'Dihapus dari browser.' };
+  }
+}
+
+export async function sendWaPersonalRemote(
+  webAppUrl: string,
+  params: {
+    forceSend?: boolean;
+    tanggal?: string;
+    sesi?: SesiMengajar;
+    appPublicUrl?: string;
+  }
+): Promise<{
+  success: boolean;
+  sentCount: number;
+  skippedCount?: number;
+  failCount?: number;
+  excludedCount?: number;
+  message: string;
+}> {
+  if (!webAppUrl) {
+    return {
+      success: false,
+      sentCount: 0,
+      message: 'URL Google Apps Script Web App belum diatur.'
+    };
+  }
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'sendWaPersonal',
+        forceSend: params.forceSend === true,
+        tanggal: params.tanggal || '',
+        sesi: params.sesi || '',
+        appPublicUrl: params.appPublicUrl || ''
+      })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json) {
+      const msg = String(json.message || '');
+      if (msg.toLowerCase().includes('aksi tidak dikenali')) {
+        return {
+          success: false,
+          sentCount: 0,
+          message: 'Code.gs di Apps Script belum diperbarui. Salin kode terbaru dari Pengaturan Sheets lalu Deploy > New version.'
+        };
+      }
+      return {
+        success: json.status === 'success',
+        sentCount: Number(json.sentCount) || 0,
+        skippedCount: Number(json.skippedCount) || 0,
+        failCount: Number(json.failCount) || 0,
+        excludedCount: Number(json.excludedCount) || 0,
+        message: msg || 'Pengingat WA pribadi diproses.'
+      };
+    }
+    return {
+      success: false,
+      sentCount: 0,
+      message: `Gagal menghubungi Apps Script (HTTP ${res.status}).`
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      sentCount: 0,
+      message: `Gagal kirim WA pribadi: ${err.message || 'Error jaringan'}.`
+    };
   }
 }
 

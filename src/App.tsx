@@ -15,7 +15,9 @@ import {
   DataSpRecord,
   KegiatanPanitiaItem,
   KegiatanPengawasSlot,
-  KegiatanLogRecord
+  KegiatanLogRecord,
+  PresensiMengajarRecord,
+  SesiMengajar
 } from './types';
 import {
   getStoredSettings,
@@ -49,6 +51,10 @@ import {
   postSaveKegiatanLog,
   postBatchSaveKegiatanLogs,
   deleteKegiatanLogRemote,
+  getLocalMengajarLogs,
+  postSaveMengajar,
+  deleteMengajarRemote,
+  sendWaPersonalRemote,
   WaGatewayStatus,
   sendWaReminderRemote,
   resolveAppPublicUrl
@@ -79,6 +85,7 @@ import { MasterDataModal } from './components/MasterDataModal';
 import { JadwalPelajaranView } from './components/JadwalPelajaranView';
 import { PembinaanSpView } from './components/PembinaanSpView';
 import { KegiatanUjianView } from './components/KegiatanUjianView';
+import { PresensiMengajarView } from './components/PresensiMengajarView';
 import { DiagnostikKoneksi } from './components/DiagnostikKoneksi';
 import { AdminPinModal } from './components/AdminPinModal';
 
@@ -105,8 +112,28 @@ export default function App() {
   const [kegiatanJadwal, setKegiatanJadwal] = useState<KegiatanPengawasSlot[]>(getLocalKegiatanJadwal());
   const [kegiatanLogs, setKegiatanLogs] = useState<KegiatanLogRecord[]>(getLocalKegiatanLogs());
   const [hasRemoteKegiatanSheet, setHasRemoteKegiatanSheet] = useState<boolean>(hasRemoteKegiatanSheetSupport());
+  const [mengajarLogs, setMengajarLogs] = useState<PresensiMengajarRecord[]>(getLocalMengajarLogs());
+  const [urlKelasParam, setUrlKelasParam] = useState<string>('');
+  const [urlKelasToken, setUrlKelasToken] = useState<string>('');
   const [jadwalList, setJadwalList] = useState<JadwalSlot[]>(getLocalJadwal());
   const [waGatewayStatus, setWaGatewayStatus] = useState<WaGatewayStatus | undefined>(undefined);
+
+  // Deteksi peluncuran langsung dari QR Ruang Kelas (?action=kelas&kelas=VII+A&token=...)
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const act = (params.get('action') || '').toLowerCase();
+      const kls = (params.get('kelas') || '').trim();
+      const tok = (params.get('token') || '').trim();
+      if (act === 'kelas' && kls) {
+        setUrlKelasParam(kls);
+        setUrlKelasToken(tok);
+        setActiveTab('mengajar');
+      }
+    } catch {
+      // ignore URL parsing issues
+    }
+  }, []);
 
   // Network & UI status
   const [isConnected, setIsConnected] = useState<boolean>(false);
@@ -245,6 +272,9 @@ export default function App() {
     }
     if (res.hasRemoteKegiatanSheet !== undefined) {
       setHasRemoteKegiatanSheet(res.hasRemoteKegiatanSheet);
+    }
+    if (res.mengajarLogs) {
+      setMengajarLogs(res.mengajarLogs);
     }
     const nextJadwal = res.jadwal || jadwalList;
     if (res.jadwal) {
@@ -764,6 +794,39 @@ export default function App() {
     return res;
   };
 
+  const handleSaveMengajar = async (record: PresensiMengajarRecord) => {
+    const res = await postSaveMengajar(settings.webAppUrl, record);
+    setMengajarLogs(getLocalMengajarLogs());
+    return res;
+  };
+
+  const handleDeleteMengajar = async (id: string) => {
+    const res = await deleteMengajarRemote(settings.webAppUrl, id);
+    setMengajarLogs(getLocalMengajarLogs());
+    return res;
+  };
+
+  const handleSendWaPersonal = async (params: {
+    forceSend?: boolean;
+    tanggal?: string;
+    sesi?: SesiMengajar;
+  }) => {
+    const appPublicUrl = resolveAppPublicUrl(settings.waAppPublicUrl);
+    const res = await sendWaPersonalRemote(settings.webAppUrl, {
+      ...params,
+      appPublicUrl
+    });
+    if (res.success) {
+      setWaGatewayStatus((prev) => ({
+        ...(prev || { configured: true }),
+        configured: true,
+        lastPersonalDate: params.tanggal || formatDateISO(),
+        lastPersonalStatus: res.message
+      }));
+    }
+    return res;
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white print:min-h-0 font-sans text-slate-800 flex flex-col selection:bg-[#2F5597] selection:text-white">
       {/* Top Fixed Header */}
@@ -986,6 +1049,33 @@ export default function App() {
             onSendWaReminder={(customMessage, mode, targetDate) => handleSendWaReminder(customMessage, true, mode, targetDate)}
             onRefreshData={() => loadData(settings.webAppUrl)}
             onNavigateToSetup={() => setActiveTab('setup')}
+          />
+        )}
+
+        {/* Tab: Presensi Mengajar (Jurnal Kelas 16 Rombel & WA Pribadi) */}
+        {activeTab === 'mengajar' && (
+          <PresensiMengajarView
+            masterList={masterList}
+            jadwalList={jadwalList}
+            cutiList={cutiList}
+            dailyLogs={logs}
+            mengajarLogs={mengajarLogs}
+            settings={settings}
+            userRole={userRole}
+            waGatewayStatus={waGatewayStatus}
+            initialKelasFromUrl={urlKelasParam}
+            initialTokenFromUrl={urlKelasToken}
+            onClearUrlKelas={() => {
+              setUrlKelasParam('');
+              setUrlKelasToken('');
+            }}
+            onSaveMengajar={handleSaveMengajar}
+            onDeleteMengajar={handleDeleteMengajar}
+            onSaveSettings={handleSaveSettings}
+            onSendWaPersonal={handleSendWaPersonal}
+            onRefreshData={async () => {
+              await loadData(settings.webAppUrl);
+            }}
           />
         )}
 
