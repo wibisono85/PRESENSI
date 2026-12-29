@@ -337,13 +337,14 @@ export default function App() {
     return () => clearInterval(timer);
   }, [masterList, logs, cutiList, settings, jadwalList, kegiatanPanitia, kegiatanJadwal, kegiatanLogs, runAutoAlpaSync]);
 
-  // Safeguard: Lock unauthorized users strictly to the mobile scan / attendance view
+  // Safeguard: Lock unauthorized users strictly to the mobile scan & classroom teaching views
   useEffect(() => {
-    if (userRole === 'none' && activeTab !== 'scan_qr') {
+    if (userRole === 'none' && activeTab !== 'scan_qr' && activeTab !== 'mengajar') {
       setActiveTab('scan_qr');
     } else if (
       userRole === 'kurikulum' &&
       activeTab !== 'scan_qr' &&
+      activeTab !== 'mengajar' &&
       activeTab !== 'jadwal' &&
       activeTab !== 'sp_pembinaan' &&
       activeTab !== 'kegiatan'
