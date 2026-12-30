@@ -32,12 +32,15 @@ import {
 import {
   DEFAULT_SCHOOL_COORDS,
   calculateDistanceMeters,
-  checkDeviceLock,
+  cleanTeacherName,
+  evaluateDeviceBinding,
+  findTeacherByDeviceId,
+  getOrCreateDeviceId,
   getSavedTeacherProfile,
+  getShortDeviceInfo,
   parseClassQrPayload,
   playErrorBeep,
   playSuccessChime,
-  recordDeviceLock,
   saveTeacherProfile
 } from '../utils/qrAndGeoUtils';
 import { formatDateISO, formatTimeHHMM, getHariFromDate } from '../utils/dateUtils';
@@ -90,6 +93,12 @@ interface PresensiMengajarViewProps {
     tanggal?: string;
     sesi?: SesiMengajar;
   }) => Promise<{ success: boolean; sentCount: number; message: string }>;
+  onRegisterDevice?: (params: {
+    nama: string;
+    no?: number;
+    deviceId: string;
+    deviceInfo: string;
+  }) => Promise<{ success: boolean; code?: string; message: string }>;
   onRefreshData: () => Promise<void>;
 }
 
@@ -109,6 +118,7 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
   onDeleteMengajar,
   onSaveSettings,
   onSendWaPersonal,
+  onRegisterDevice,
   onRefreshData
 }) => {
   const isAuthorized = userRole === 'admin' || userRole === 'kurikulum';
@@ -130,8 +140,18 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(todayISO);
   const [selectedSesi, setSelectedSesi] = useState<SesiMengajar>(() => detectActiveMengajarSession());
 
-  // --- MOBILE SCAN & JOURNAL STATE ---
+  // Permanent Device Binding identity
+  const deviceId = useMemo(() => getOrCreateDeviceId(), []);
+  const deviceInfo = useMemo(() => getShortDeviceInfo(), []);
+  const boundTeacher = useMemo(
+    () => findTeacherByDeviceId(deviceId, masterList),
+    [deviceId, masterList]
+  );
+
+  // --- MOBILE 1-CLICK SCAN STATE ---
   const [teacherName, setTeacherName] = useState<string>(() => getSavedTeacherProfile());
+  const [registerSelection, setRegisterSelection] = useState<string>(() => getSavedTeacherProfile());
+  const [isRegisteringDevice, setIsRegisteringDevice] = useState<boolean>(false);
   const [selectedKelas, setSelectedKelas] = useState<string>(
     initialKelasFromUrl ? initialKelasFromUrl.toUpperCase() : ''
   );
@@ -139,16 +159,16 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
   const [qrFeedback, setQrFeedback] = useState<string>('');
   const [showScanner, setShowScanner] = useState<boolean>(false);
   const [scanSesi, setScanSesi] = useState<SesiMengajar>(() => detectActiveMengajarSession());
-  const [materi, setMateri] = useState<string>('');
-  const [hadirSemua, setHadirSemua] = useState<boolean>(true);
-  const [siswaSakit, setSiswaSakit] = useState<number>(0);
-  const [siswaIzin, setSiswaIzin] = useState<number>(0);
-  const [siswaAlpa, setSiswaAlpa] = useState<number>(0);
-  const [isPengganti, setIsPengganti] = useState<boolean>(false);
-  const [penggantiUntuk, setPenggantiUntuk] = useState<string>('');
-  const [catatan, setCatatan] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitBanner, setSubmitBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Auto-lock teacherName to boundTeacher on non-admin devices
+  useEffect(() => {
+    if (!isAuthorized && boundTeacher) {
+      setTeacherName(boundTeacher.nama);
+      saveTeacherProfile(boundTeacher.nama);
+    }
+  }, [isAuthorized, boundTeacher]);
 
   // GPS State
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'ok' | 'far' | 'error'>('idle');
@@ -210,6 +230,7 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
   }, [subTab, gpsStatus, refreshGps]);
 
   const handleTeacherChange = (name: string) => {
+    if (!isAuthorized && boundTeacher) return;
     setTeacherName(name);
     if (name.trim()) saveTeacherProfile(name);
   };
@@ -248,10 +269,27 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
     });
   }, [selectedKelas, todayISO, todayHari, scanSesi, jadwalList, settings]);
 
+  const activeTeacherName = !isAuthorized && boundTeacher ? boundTeacher.nama : teacherName;
+
   const selectedMasterTeacher = useMemo(
-    () => masterList.find((m) => m.nama.trim().toLowerCase() === teacherName.trim().toLowerCase()),
-    [masterList, teacherName]
+    () => masterList.find((m) => m.nama.trim().toLowerCase() === activeTeacherName.trim().toLowerCase()),
+    [masterList, activeTeacherName]
   );
+
+  const scheduledMaster = useMemo(
+    () => findMasterForSlot(masterList, scheduledSlot?.namaGuru, scheduledSlot?.kodeGuru),
+    [masterList, scheduledSlot]
+  );
+
+  const namaGuruTerjadwal = scheduledMaster?.nama || scheduledSlot?.namaGuru || '';
+
+  const autoIsPengganti = useMemo(() => {
+    if (!selectedKelas || !scheduledSlot || !activeTeacherName.trim()) return false;
+    const schedClean = cleanTeacherName(namaGuruTerjadwal);
+    const activeClean = cleanTeacherName(activeTeacherName);
+    if (!schedClean || !activeClean) return false;
+    return schedClean !== activeClean;
+  }, [selectedKelas, scheduledSlot, namaGuruTerjadwal, activeTeacherName]);
 
   const myTodaySlots = useMemo(() => {
     if (!selectedMasterTeacher) return [];
@@ -268,12 +306,32 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
   const leadMenit = settings.waPersonalLeadMenit ?? 5;
   const scanBatasWaktu = addMinutesHHMM(scanMeta.jamMulai, toleransiMenit);
 
-  const deviceLockStatus = useMemo(() => {
-    if (!teacherName.trim() || settings.requireDeviceLock === false) {
-      return { allowed: true as boolean, lockedToName: undefined as string | undefined };
-    }
-    return checkDeviceLock(todayISO, teacherName);
-  }, [teacherName, todayISO, settings.requireDeviceLock]);
+  const requireDevice = settings.requireDeviceLock !== false;
+
+  const registerTargetTeacher = useMemo(
+    () => masterList.find((m) => m.nama.trim().toLowerCase() === registerSelection.trim().toLowerCase()),
+    [masterList, registerSelection]
+  );
+
+  const registerBindingCheck = useMemo(
+    () =>
+      evaluateDeviceBinding({
+        deviceId,
+        selectedTeacher: registerTargetTeacher,
+        masterList
+      }),
+    [deviceId, registerTargetTeacher, masterList]
+  );
+
+  const activeBindingCheck = useMemo(
+    () =>
+      evaluateDeviceBinding({
+        deviceId,
+        selectedTeacher: selectedMasterTeacher,
+        masterList
+      }),
+    [deviceId, selectedMasterTeacher, masterList]
+  );
 
   const existingRecordForScan = useMemo(() => {
     if (!selectedKelas) return undefined;
@@ -285,24 +343,57 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
     );
   }, [mengajarLogs, todayISO, scanSesi, selectedKelas]);
 
-  // Autofill substitute target if teacher is not the scheduled teacher
-  useEffect(() => {
-    if (isPengganti && scheduledSlot?.namaGuru && !penggantiUntuk) {
-      const m = findMasterForSlot(masterList, scheduledSlot.namaGuru, scheduledSlot.kodeGuru);
-      setPenggantiUntuk(m?.nama || scheduledSlot.namaGuru);
+  const handleRegisterThisDevice = async () => {
+    setSubmitBanner(null);
+    if (!registerTargetTeacher) {
+      setSubmitBanner({ ok: false, text: 'Pilih nama Anda terlebih dahulu sebelum mendaftarkan HP.' });
+      return;
     }
-  }, [isPengganti, scheduledSlot, masterList, penggantiUntuk]);
+    if (registerBindingCheck.status === 'teacher_bound_other' || registerBindingCheck.status === 'phone_bound_other') {
+      playErrorBeep();
+      setSubmitBanner({ ok: false, text: registerBindingCheck.message || 'Perangkat tidak dapat didaftarkan.' });
+      return;
+    }
+    if (!onRegisterDevice) {
+      setSubmitBanner({ ok: false, text: 'Fitur pendaftaran perangkat belum terhubung.' });
+      return;
+    }
+    setIsRegisteringDevice(true);
+    const res = await onRegisterDevice({
+      nama: registerTargetTeacher.nama,
+      no: registerTargetTeacher.no,
+      deviceId,
+      deviceInfo
+    });
+    setIsRegisteringDevice(false);
+    if (res.success) {
+      saveTeacherProfile(registerTargetTeacher.nama);
+      setTeacherName(registerTargetTeacher.nama);
+      playSuccessChime();
+      setSubmitBanner({ ok: true, text: res.message });
+    } else {
+      playErrorBeep();
+      setSubmitBanner({ ok: false, text: res.message });
+    }
+  };
 
-  const handleSubmitJournal = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleOneClickCheckIn = async () => {
     setSubmitBanner(null);
 
-    if (!teacherName.trim()) {
-      setSubmitBanner({ ok: false, text: 'Pilih nama Anda terlebih dahulu.' });
+    if (!activeTeacherName.trim()) {
+      setSubmitBanner({ ok: false, text: 'Identitas guru belum terdaftar di perangkat ini.' });
       return;
     }
     if (!selectedKelas) {
-      setSubmitBanner({ ok: false, text: 'Scan QR Kelas terlebih dahulu (atau pilih kelas).' });
+      setSubmitBanner({ ok: false, text: 'Scan QR Kelas terlebih dahulu.' });
+      return;
+    }
+    if (!isAuthorized && requireDevice && !activeBindingCheck.allowed) {
+      playErrorBeep();
+      setSubmitBanner({
+        ok: false,
+        text: activeBindingCheck.message || 'HP ini belum terdaftar untuk akun Anda.'
+      });
       return;
     }
     if (!isAuthorized && !qrValidated) {
@@ -310,16 +401,10 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
       return;
     }
     if (!isAuthorized && settings.requireLocation !== false && gpsStatus === 'far') {
+      playErrorBeep();
       setSubmitBanner({
         ok: false,
         text: `Posisi Anda ${gpsDistance ?? '?'}m di luar radius sekolah (${settings.schoolRadiusMeters || 100}m). Presensi mengajar harus dilakukan di area sekolah.`
-      });
-      return;
-    }
-    if (!isAuthorized && settings.requireDeviceLock !== false && !deviceLockStatus.allowed) {
-      setSubmitBanner({
-        ok: false,
-        text: `Perangkat ini hari ini terkunci atas nama ${deviceLockStatus.lockedToName}. Gunakan HP masing-masing.`
       });
       return;
     }
@@ -327,8 +412,7 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
     const now = new Date();
     const jamScan = formatTimeHHMM(now);
     const evalRes = evaluateMengajarScanStatus(jamScan, scanMeta.jamMulai, toleransiMenit);
-    const scheduledMaster = findMasterForSlot(masterList, scheduledSlot?.namaGuru, scheduledSlot?.kodeGuru);
-    const namaGuruTerjadwal = scheduledMaster?.nama || scheduledSlot?.namaGuru || teacherName.trim();
+    const resolvedScheduled = namaGuruTerjadwal || activeTeacherName.trim();
     const mapelLabel = toTitleCaseMapel(scheduledSlot?.namaMapel || scheduledSlot?.kodeMapel || 'Mengajar');
 
     const record: PresensiMengajarRecord = {
@@ -342,18 +426,18 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
       kelas: selectedKelas,
       mapel: mapelLabel,
       kodeGuruTerjadwal: scheduledSlot?.kodeGuru,
-      namaGuruTerjadwal,
-      namaGuruPengajar: teacherName.trim(),
-      isPengganti,
-      penggantiUntuk: isPengganti ? (penggantiUntuk.trim() || namaGuruTerjadwal) : '',
+      namaGuruTerjadwal: resolvedScheduled,
+      namaGuruPengajar: activeTeacherName.trim(),
+      isPengganti: autoIsPengganti,
+      penggantiUntuk: autoIsPengganti ? resolvedScheduled : '',
       jamScan,
       batasTepatWaktu: evalRes.batasTepatWaktu,
       status: evalRes.status,
-      materi: materi.trim() || '(Belum diisi)',
-      siswaSakit: hadirSemua ? 0 : siswaSakit,
-      siswaIzin: hadirSemua ? 0 : siswaIzin,
-      siswaAlpa: hadirSemua ? 0 : siswaAlpa,
-      catatan: catatan.trim(),
+      materi: '-',
+      siswaSakit: 0,
+      siswaIzin: 0,
+      siswaAlpa: 0,
+      catatan: autoIsPengganti ? `Inval menggantikan ${resolvedScheduled}` : '',
       koordinatLokasi: gpsCoordsText,
       metode: isAuthorized && !qrValidated ? (userRole === 'kurikulum' ? 'Input Kurikulum' : 'Manual Admin') : 'QR Kelas + GPS'
     };
@@ -363,22 +447,15 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
     setIsSubmitting(false);
 
     if (res.success) {
-      if (settings.requireDeviceLock !== false) {
-        recordDeviceLock(todayISO, teacherName.trim());
-      }
       playSuccessChime();
       setSubmitBanner({
         ok: true,
-        text: `Presensi mengajar Kelas ${selectedKelas} (${scanSesi}) tercatat ${evalRes.status} pada ${jamScan} WIB. ${
+        text: `${
+          autoIsPengganti ? `Hadir sebagai Pengganti (Inval) untuk ${resolvedScheduled}` : 'Kehadiran mengajar'
+        } di Kelas ${selectedKelas} (${scanSesi}) tercatat ${evalRes.status} pukul ${jamScan} WIB. ${
           res.syncedToSheet ? 'Tersinkron ke Log_Presensi_Mengajar.' : 'Tersimpan lokal (sinkronisasi tertunda).'
         }`
       });
-      setMateri('');
-      setCatatan('');
-      setHadirSemua(true);
-      setSiswaSakit(0);
-      setSiswaIzin(0);
-      setSiswaAlpa(0);
       if (onClearUrlKelas) onClearUrlKelas();
     } else {
       playErrorBeep();
@@ -605,7 +682,7 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
           }`}
         >
           <Smartphone className="w-4 h-4" />
-          <span>Scan &amp; Jurnal Kelas</span>
+          <span>Scan Presensi Kelas</span>
         </button>
 
         {isAuthorized && (
@@ -742,13 +819,21 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <ShieldCheck
                   className={`w-4 h-4 shrink-0 ${
-                    deviceLockStatus.allowed ? 'text-emerald-600' : 'text-rose-600'
+                    boundTeacher || isAuthorized ? 'text-emerald-600' : 'text-amber-500'
                   }`}
                 />
-                <span className={deviceLockStatus.allowed ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>
-                  {deviceLockStatus.allowed
-                    ? 'Perangkat Cocok'
-                    : `Terkunci: ${deviceLockStatus.lockedToName}`}
+                <span
+                  className={
+                    boundTeacher || isAuthorized
+                      ? 'text-emerald-700 font-semibold'
+                      : 'text-amber-700 font-semibold'
+                  }
+                >
+                  {isAuthorized
+                    ? 'Mode Admin/Kurikulum'
+                    : boundTeacher
+                    ? `HP Terdaftar (${boundTeacher.deviceInfo || deviceInfo})`
+                    : 'HP Belum Terdaftar'}
                 </span>
               </div>
             </div>
@@ -770,242 +855,254 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSubmitJournal} className="space-y-4">
-              {/* Teacher Picker */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Nama Guru Pengajar
-                </label>
-                <select
-                  value={teacherName}
-                  onChange={(e) => handleTeacherChange(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#2F5597]"
-                >
-                  <option value="">-- Pilih Nama Anda --</option>
-                  {masterList.map((m) => (
-                    <option key={`${m.no}-${m.nama}`} value={m.nama}>
-                      {m.nama} ({m.jabatan})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Session & Class Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Sesi Mengajar
-                  </label>
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl">
-                    {MENGAJAR_SESSIONS.map((s) => (
-                      <button
-                        key={s.sesi}
-                        type="button"
-                        onClick={() => setScanSesi(s.sesi)}
-                        className={`py-2 text-xs font-semibold rounded-lg transition whitespace-nowrap ${
-                          scanSesi === s.sesi
-                            ? 'bg-white text-[#183153] shadow-xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {s.label}
-                      </button>
-                    ))}
+            {/* Case A: Unregistered Phone (Non-Admin) -> 1-Time Device Registration */}
+            {!isAuthorized && requireDevice && !boundTeacher ? (
+              <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4 sm:p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#183153] text-white flex items-center justify-center shrink-0">
+                    <Smartphone className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-[#183153]">
+                      Pendaftaran HP Guru (Cukup Sekali)
+                    </h4>
+                    <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                      Daftarkan perangkat ini ({deviceInfo}) untuk akun Anda. Setelah terdaftar, setiap kali scan QR Kelas atau Presensi Harian nama Anda otomatis dikenali.
+                    </p>
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Ruang Kelas
+                    Pilih Nama Anda
                   </label>
                   <select
-                    value={selectedKelas}
-                    onChange={(e) => {
-                      setSelectedKelas(e.target.value);
-                      if (isAuthorized && e.target.value) {
-                        setQrValidated(true);
-                        setQrFeedback(`Dipilih oleh ${userRole === 'kurikulum' ? 'Kurikulum' : 'Admin'}`);
-                      }
-                    }}
-                    disabled={!isAuthorized && qrValidated}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 disabled:opacity-80 focus:outline-none focus:ring-2 focus:ring-[#2F5597]"
+                    value={registerSelection}
+                    onChange={(e) => setRegisterSelection(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#2F5597]"
                   >
-                    <option value="">-- Scan QR Kelas --</option>
-                    {ALL_ROSTER_CLASSES.map((k) => (
-                      <option key={k} value={k}>
-                        Kelas {k}
+                    <option value="">-- Pilih Nama Anda --</option>
+                    {masterList.map((m) => (
+                      <option key={`reg-${m.no}-${m.nama}`} value={m.nama}>
+                        {m.nama} ({m.jabatan}){m.deviceId ? ' — Sudah terdaftar di HP lain' : ''}
                       </option>
                     ))}
                   </select>
                 </div>
-              </div>
 
-              {/* Auto-detected Subject Info */}
-              {selectedKelas && (
-                <div className="bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                {registerTargetTeacher && registerBindingCheck.status === 'teacher_bound_other' && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{registerBindingCheck.message}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={
+                    isRegisteringDevice ||
+                    !registerTargetTeacher ||
+                    registerBindingCheck.status === 'teacher_bound_other'
+                  }
+                  onClick={handleRegisterThisDevice}
+                  className="w-full py-3 px-5 bg-[#183153] hover:bg-[#244275] disabled:opacity-50 text-white font-bold text-sm rounded-2xl flex items-center justify-center gap-2 transition shadow-sm"
+                >
+                  {isRegisteringDevice ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Mendaftarkan Perangkat...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Daftarkan HP Saya</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              /* Case B: Registered Phone OR Admin/Kurikulum -> Option B 1-Click Check-In */
+              <div className="space-y-4">
+                {/* Identity Row */}
+                {!isAuthorized && boundTeacher ? (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-emerald-700">Guru Teridentifikasi Otomatis</div>
+                      <div className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                        {boundTeacher.nama}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">{boundTeacher.jabatan}</div>
+                    </div>
+                    <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
+                  </div>
+                ) : (
                   <div>
-                    <div className="text-slate-500">Jadwal Tercatat ({scanSesi} · {scanMeta.jamMulai}–{scanMeta.jamSelesai} WIB)</div>
-                    <div className="font-bold text-[#183153] text-sm mt-0.5">
-                      {scheduledSlot
-                        ? `${toTitleCaseMapel(scheduledSlot.namaMapel || scheduledSlot.kodeMapel)} · ${scheduledSlot.namaGuru}`
-                        : 'Tidak ada jadwal tetap tercatat di jam ini'}
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Nama Guru Pengajar (Mode Admin/Kurikulum)
+                    </label>
+                    <select
+                      value={teacherName}
+                      onChange={(e) => handleTeacherChange(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#2F5597]"
+                    >
+                      <option value="">-- Pilih Nama Guru --</option>
+                      {masterList.map((m) => (
+                        <option key={`${m.no}-${m.nama}`} value={m.nama}>
+                          {m.nama} ({m.jabatan})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Session & Class Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Sesi Mengajar
+                    </label>
+                    <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-xl">
+                      {MENGAJAR_SESSIONS.map((s) => (
+                        <button
+                          key={s.sesi}
+                          type="button"
+                          onClick={() => setScanSesi(s.sesi)}
+                          className={`py-2 text-xs font-semibold rounded-lg transition whitespace-nowrap ${
+                            scanSesi === s.sesi
+                              ? 'bg-white text-[#183153] shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                  <div className="text-right tabular-nums">
-                    <div className="text-slate-500">Batas Tepat Waktu</div>
-                    <div className="font-bold text-[#183153] text-sm">{scanBatasWaktu} WIB</div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Ruang Kelas
+                    </label>
+                    <select
+                      value={selectedKelas}
+                      onChange={(e) => {
+                        setSelectedKelas(e.target.value);
+                        if (isAuthorized && e.target.value) {
+                          setQrValidated(true);
+                          setQrFeedback(`Dipilih oleh ${userRole === 'kurikulum' ? 'Kurikulum' : 'Admin'}`);
+                        }
+                      }}
+                      disabled={!isAuthorized && qrValidated}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 disabled:opacity-80 focus:outline-none focus:ring-2 focus:ring-[#2F5597]"
+                    >
+                      <option value="">-- Scan QR Kelas --</option>
+                      {ALL_ROSTER_CLASSES.map((k) => (
+                        <option key={k} value={k}>
+                          Kelas {k}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
-              )}
 
-              {existingRecordForScan && (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                  Kelas <strong>{selectedKelas}</strong> ({scanSesi}) sudah tercatat oleh{' '}
-                  <strong>{existingRecordForScan.namaGuruPengajar}</strong> pukul {existingRecordForScan.jamScan} WIB.
-                  Menyimpan ulang akan memperbarui jurnal sesi ini.
-                </div>
-              )}
-
-              {/* Materi Hari Ini */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Materi / Topik Hari Ini (1 baris singkat)
-                </label>
-                <input
-                  type="text"
-                  value={materi}
-                  onChange={(e) => setMateri(e.target.value)}
-                  placeholder="Contoh: Bab 3 - Persamaan Linear Satu Variabel & latihan soal"
-                  className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#2F5597]"
-                />
-              </div>
-
-              {/* Kehadiran Siswa */}
-              <div className="space-y-3 pt-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-700">Kehadiran Siswa di Kelas</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !hadirSemua;
-                      setHadirSemua(next);
-                      if (next) {
-                        setSiswaSakit(0);
-                        setSiswaIzin(0);
-                        setSiswaAlpa(0);
-                      }
-                    }}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
-                      hadirSemua
-                        ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                {/* Option B Summary Card */}
+                {selectedKelas ? (
+                  <div
+                    className={`rounded-2xl p-4 border space-y-2 ${
+                      autoIsPengganti
+                        ? 'bg-amber-50/80 border-amber-300'
+                        : 'bg-blue-50/70 border-blue-200/80'
                     }`}
                   >
-                    {hadirSemua ? 'Hadir Semua ✓' : 'Ada Tidak Hadir'}
-                  </button>
-                </div>
-
-                {!hadirSemua && (
-                  <div className="grid grid-cols-3 gap-3">
-                    {[
-                      { label: 'Sakit (S)', val: siswaSakit, set: setSiswaSakit },
-                      { label: 'Izin (I)', val: siswaIzin, set: setSiswaIzin },
-                      { label: 'Alpa (A)', val: siswaAlpa, set: setSiswaAlpa }
-                    ].map((counter) => (
-                      <div key={counter.label} className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center">
-                        <div className="text-[11px] font-semibold text-slate-600 mb-1.5">{counter.label}</div>
-                        <div className="flex items-center justify-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => counter.set(Math.max(0, counter.val - 1))}
-                            className="w-8 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold hover:bg-slate-100"
-                          >
-                            −
-                          </button>
-                          <span className="w-6 text-sm font-black text-slate-900 tabular-nums">
-                            {counter.val}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => counter.set(counter.val + 1)}
-                            className="w-8 h-8 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold hover:bg-slate-100"
-                          >
-                            +
-                          </button>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-semibold text-slate-500">
+                          {scanSesi} · {scanMeta.jamMulai}–{scanMeta.jamSelesai} WIB
+                        </div>
+                        <div className="text-lg font-black text-[#183153] mt-0.5 tabular-nums">
+                          Kelas {selectedKelas}
+                        </div>
+                        <div className="text-sm font-semibold text-slate-800 mt-0.5">
+                          {scheduledSlot
+                            ? toTitleCaseMapel(scheduledSlot.namaMapel || scheduledSlot.kodeMapel)
+                            : 'Tidak ada jadwal tetap tercatat di sesi ini'}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Guru Pengganti (Inval) */}
-              <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={isPengganti}
-                    onChange={(e) => setIsPengganti(e.target.checked)}
-                    className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500"
-                  />
-                  <span className="text-xs font-bold text-slate-800">
-                    Saya Guru Pengganti (Inval) di kelas ini
-                  </span>
-                </label>
-
-                {isPengganti && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Menggantikan Guru
-                      </label>
-                      <select
-                        value={penggantiUntuk}
-                        onChange={(e) => setPenggantiUntuk(e.target.value)}
-                        className="w-full px-3 py-2 bg-amber-50 border border-amber-300 rounded-xl text-xs font-medium text-slate-900"
-                      >
-                        <option value="">-- Pilih Guru --</option>
-                        {masterList.map((m) => (
-                          <option key={`sub-${m.no}-${m.nama}`} value={m.nama}>
-                            {m.nama}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="text-right tabular-nums shrink-0">
+                        <div className="text-[11px] text-slate-500">Batas Tepat Waktu</div>
+                        <div className="text-sm font-bold text-[#183153]">{scanBatasWaktu} WIB</div>
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                        Catatan Singkat (Opsional)
-                      </label>
-                      <input
-                        type="text"
-                        value={catatan}
-                        onChange={(e) => setCatatan(e.target.value)}
-                        placeholder="Misal: Penugasan dari Kurikulum"
-                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full py-3.5 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold text-sm rounded-2xl shadow-sm flex items-center justify-center gap-2 transition"
-              >
-                {isSubmitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Menyimpan Jurnal...</span>
-                  </>
+                    {scheduledSlot && (
+                      <div className="pt-2 border-t border-slate-200/70 text-xs">
+                        {autoIsPengganti ? (
+                          <span className="font-semibold text-amber-900">
+                            Guru terjadwal: <strong>{namaGuruTerjadwal}</strong>. Anda otomatis tercatat sebagai{' '}
+                            <strong>Guru Pengganti (Inval)</strong>.
+                          </span>
+                        ) : (
+                          <span className="text-slate-700">
+                            Guru terjadwal: <strong className="text-[#183153]">{namaGuruTerjadwal}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Simpan Presensi &amp; Jurnal</span>
-                  </>
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/80 p-5 text-center space-y-1.5">
+                    <QrCode className="w-8 h-8 text-slate-400 mx-auto" />
+                    <div className="text-sm font-semibold text-slate-700">
+                      Scan QR di dalam ruang kelas
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      Kelas, sesi, dan mata pelajaran akan terisi otomatis — cukup 1 klik untuk hadir.
+                    </div>
+                  </div>
                 )}
-              </button>
-            </form>
+
+                {existingRecordForScan && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900">
+                    Kelas <strong>{selectedKelas}</strong> ({scanSesi}) sudah tercatat oleh{' '}
+                    <strong>{existingRecordForScan.namaGuruPengajar}</strong>
+                    {existingRecordForScan.isPengganti ? ' (Inval)' : ''} pukul {existingRecordForScan.jamScan} WIB.
+                    Klik tombol di bawah jika ingin memperbarui waktu/kehadiran.
+                  </div>
+                )}
+
+                {/* 1-Click Action Button (NO Materi / S-I-A inputs) */}
+                <button
+                  type="button"
+                  disabled={
+                    isSubmitting ||
+                    !activeTeacherName.trim() ||
+                    !selectedKelas ||
+                    (!isAuthorized && !qrValidated) ||
+                    (!isAuthorized && settings.requireLocation !== false && gpsStatus === 'far')
+                  }
+                  onClick={handleOneClickCheckIn}
+                  className={`w-full py-4 px-6 disabled:opacity-50 text-white font-bold text-sm sm:text-base rounded-2xl shadow-sm flex items-center justify-center gap-2 transition ${
+                    autoIsPengganti
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {isSubmitting ? (
+                    <>
+                      <RefreshCw className="w-5 h-5 animate-spin" />
+                      <span>Mencatat Kehadiran...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-5 h-5" />
+                      <span>
+                        {autoIsPengganti ? 'Hadir sebagai Pengganti (Inval)' : 'Hadir di Kelas'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Right: Teacher Today Schedule */}
@@ -1019,13 +1116,13 @@ export const PresensiMengajarView: React.FC<PresensiMengajarViewProps> = ({
               </div>
             </div>
 
-            {!teacherName ? (
+            {!activeTeacherName ? (
               <p className="text-xs text-slate-500 py-6 text-center">
-                Pilih nama Anda di formulir untuk melihat daftar sesi mengajar hari ini.
+                Daftarkan HP atau pilih nama guru untuk melihat daftar sesi mengajar hari ini.
               </p>
             ) : myTodaySlots.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">
-                Tidak ada jadwal mengajar tercatat untuk {teacherName} hari ini ({todayHari}).
+                Tidak ada jadwal mengajar tercatat untuk {activeTeacherName} hari ini ({todayHari}).
               </p>
             ) : (
               <div className="divide-y divide-slate-100">

@@ -386,25 +386,59 @@ function doPost(e) {
       }
       var masterData = payload.masterData;
       
+      // Preserve existing Device_ID bindings from the sheet so syncing master data never wipes registered phones
+      var existingBindings = {};
+      var oldData = masterSheet.getDataRange().getDisplayValues();
+      if (oldData.length > 1) {
+        var oldHdr = oldData[0].map(function(h) { return String(h).toLowerCase().trim(); });
+        var oNama = oldHdr.findIndex(function(h) { return h.indexOf('nama') > -1; });
+        var oDevId = oldHdr.findIndex(function(h) { return h === 'device_id' || h === 'device id' || h.indexOf('id perangkat') > -1; });
+        var oDevInfo = oldHdr.findIndex(function(h) { return h === 'device_info' || h === 'device info' || h.indexOf('info perangkat') > -1; });
+        var oDevAt = oldHdr.findIndex(function(h) { return h === 'device_registered_at' || h === 'device registered at' || h.indexOf('waktu daftar') > -1; });
+        if (oNama === -1) oNama = 1;
+        if (oDevId > -1) {
+          for (var ei = 1; ei < oldData.length; ei++) {
+            var eNamaKey = String(oldData[ei][oNama] || '').trim().toLowerCase();
+            var eDevVal = String(oldData[ei][oDevId] || '').trim();
+            if (eNamaKey && eDevVal) {
+              existingBindings[eNamaKey] = {
+                deviceId: eDevVal,
+                deviceInfo: oDevInfo > -1 ? String(oldData[ei][oDevInfo] || '').trim() : '',
+                deviceRegisteredAt: oDevAt > -1 ? String(oldData[ei][oDevAt] || '').trim() : ''
+              };
+            }
+          }
+        }
+      }
+
       masterSheet.clearContents();
       masterSheet.appendRow([
         'No', 'Nama (Guru dan Staf)', 'Jabatan Struktural', 
         'Mapel Diampu - Sabtu', 'Mapel Diampu - Ahad', 'Mapel Diampu - Senin', 
         'Mapel Diampu - Selasa', 'Mapel Diampu - Rabu', 'Mapel Diampu - Kamis',
-        'Kode Guru', 'Peran Presensi', 'No. WA'
+        'Kode Guru', 'Peran Presensi', 'No. WA',
+        'Device_ID', 'Device_Info', 'Device_Registered_At'
       ]);
       
       for (var j = 0; j < masterData.length; j++) {
         var m = masterData[j];
         var rawWaSeed = (m.noWa !== undefined && m.noWa !== null) ? String(m.noWa).trim() : '';
         var safeWaSeed = rawWaSeed ? ("'" + rawWaSeed) : '';
+        var mKeySeed = String(m.nama || '').trim().toLowerCase();
+        var prevBind = existingBindings[mKeySeed] || {};
+        var devIdSeed = (m.deviceId !== undefined && m.deviceId !== null && String(m.deviceId).trim()) ? String(m.deviceId).trim() : (prevBind.deviceId || '');
+        var devInfoSeed = (m.deviceInfo !== undefined && m.deviceInfo !== null && String(m.deviceInfo).trim()) ? String(m.deviceInfo).trim() : (prevBind.deviceInfo || '');
+        var devAtSeed = (m.deviceRegisteredAt !== undefined && m.deviceRegisteredAt !== null && String(m.deviceRegisteredAt).trim()) ? String(m.deviceRegisteredAt).trim() : (prevBind.deviceRegisteredAt || '');
         masterSheet.appendRow([
           m.no, m.nama, m.jabatan,
           m.mapelSabtu, m.mapelAhad, m.mapelSenin,
           m.mapelSelasa, m.mapelRabu, m.mapelKamis,
           (m.kodeGuru !== undefined && m.kodeGuru !== null) ? m.kodeGuru : '',
           (m.peran !== undefined && m.peran !== null) ? m.peran : '',
-          safeWaSeed
+          safeWaSeed,
+          devIdSeed,
+          devInfoSeed,
+          devAtSeed
         ]);
       }
       return createJsonResponse({ status: 'success', message: 'Master data berhasil diperbarui di Google Sheets.' });
@@ -1379,6 +1413,33 @@ function doPost(e) {
         payload.appPublicUrl ? String(payload.appPublicUrl) : ''
       );
       return createJsonResponse(pRes);
+    } else if (action === 'registerDevice') {
+      var devLock = LockService.getScriptLock();
+      devLock.waitLock(10000);
+      try {
+        var regRes = registerDeviceGs(ss, payload);
+        return createJsonResponse(regRes);
+      } finally {
+        devLock.releaseLock();
+      }
+    } else if (action === 'resetDeviceBinding') {
+      var resetRole = null;
+      try {
+        resetRole = checkPin(payload.pin);
+      } catch (err) {
+        return createJsonResponse({ status: 'error', message: err.message || String(err) });
+      }
+      if (resetRole !== 'admin') {
+        return createJsonResponse({ status: 'error', message: 'Reset perangkat hanya diizinkan untuk Admin (PIN Admin tidak valid).' });
+      }
+      var rstLock = LockService.getScriptLock();
+      rstLock.waitLock(10000);
+      try {
+        var rstRes = resetDeviceBindingGs(ss, payload);
+        return createJsonResponse(rstRes);
+      } finally {
+        rstLock.releaseLock();
+      }
     } else if (action === 'installAutoTriggers') {
       try {
         pasangTriggerAutoAlpaOtomatis();
@@ -2954,7 +3015,8 @@ function ensureSheets(ss) {
       'No', 'Nama (Guru dan Staf)', 'Jabatan Struktural', 
       'Mapel Diampu - Sabtu', 'Mapel Diampu - Ahad', 'Mapel Diampu - Senin', 
       'Mapel Diampu - Selasa', 'Mapel Diampu - Rabu', 'Mapel Diampu - Kamis',
-      'Kode Guru', 'Peran Presensi', 'No. WA'
+      'Kode Guru', 'Peran Presensi', 'No. WA',
+      'Device_ID', 'Device_Info', 'Device_Registered_At'
     ]);
   }
   
@@ -4037,6 +4099,15 @@ function getMasterData(ss) {
     return h.indexOf('no. wa') > -1 || h.indexOf('no wa') > -1 || h.indexOf('whatsapp') > -1 ||
            h === 'wa' || h.indexOf('no hp') > -1 || h.indexOf('no. hp') > -1 || h.indexOf('telepon') > -1;
   });
+  var colDeviceId = headerRow.findIndex(function(h) {
+    return h === 'device_id' || h === 'device id' || h.indexOf('id perangkat') > -1;
+  });
+  var colDeviceInfo = headerRow.findIndex(function(h) {
+    return h === 'device_info' || h === 'device info' || h.indexOf('info perangkat') > -1;
+  });
+  var colDeviceRegAt = headerRow.findIndex(function(h) {
+    return h === 'device_registered_at' || h === 'device registered at' || h.indexOf('waktu daftar') > -1;
+  });
 
   if (colNama === -1) colNama = 1;
   if (colJabatan === -1) colJabatan = 2;
@@ -4059,6 +4130,9 @@ function getMasterData(ss) {
       if (typeof numKodeGuru === 'number' && isNaN(numKodeGuru)) numKodeGuru = '';
       var peranVal = colPeran > -1 && r[colPeran] !== undefined ? String(r[colPeran]).trim() : '';
       var noWaVal = colNoWa > -1 && r[colNoWa] !== undefined ? String(r[colNoWa]).replace(/^'/, '').trim() : '';
+      var devIdVal = colDeviceId > -1 && r[colDeviceId] !== undefined ? String(r[colDeviceId]).trim() : '';
+      var devInfoVal = colDeviceInfo > -1 && r[colDeviceInfo] !== undefined ? String(r[colDeviceInfo]).trim() : '';
+      var devRegAtVal = colDeviceRegAt > -1 && r[colDeviceRegAt] !== undefined ? String(r[colDeviceRegAt]).trim() : '';
 
       result.push({
         no: r[colNo] || i,
@@ -4067,6 +4141,9 @@ function getMasterData(ss) {
         kodeGuru: numKodeGuru,
         peran: peranVal,
         noWa: noWaVal,
+        deviceId: devIdVal,
+        deviceInfo: devInfoVal,
+        deviceRegisteredAt: devRegAtVal,
         mapelSabtu: String(r[colSabtu] || '-'),
         mapelAhad: String(r[colAhad] || '-'),
         mapelSenin: String(r[colSenin] || '-'),
@@ -4077,6 +4154,193 @@ function getMasterData(ss) {
     }
   }
   return result;
+}
+
+function ensureMasterDeviceHeadersGs(sheet) {
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headerVals = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var lower = headerVals.map(function(h) { return String(h).toLowerCase().trim(); });
+
+  var findIdx = function(fn) {
+    for (var k = 0; k < lower.length; k++) {
+      if (fn(lower[k])) return k;
+    }
+    return -1;
+  };
+
+  var colNo = findIdx(function(h) { return h === 'no'; });
+  var colNama = findIdx(function(h) { return h.indexOf('nama') > -1; });
+  var colDeviceId = findIdx(function(h) { return h === 'device_id' || h === 'device id' || h.indexOf('id perangkat') > -1; });
+  var colDeviceInfo = findIdx(function(h) { return h === 'device_info' || h === 'device info' || h.indexOf('info perangkat') > -1; });
+  var colDeviceRegAt = findIdx(function(h) { return h === 'device_registered_at' || h === 'device registered at' || h.indexOf('waktu daftar') > -1; });
+
+  if (colNo === -1) colNo = 0;
+  if (colNama === -1) colNama = 1;
+
+  var nextCol = lastCol;
+  if (colDeviceId === -1) {
+    nextCol++;
+    sheet.getRange(1, nextCol).setValue('Device_ID');
+    colDeviceId = nextCol - 1;
+  }
+  if (colDeviceInfo === -1) {
+    nextCol++;
+    sheet.getRange(1, nextCol).setValue('Device_Info');
+    colDeviceInfo = nextCol - 1;
+  }
+  if (colDeviceRegAt === -1) {
+    nextCol++;
+    sheet.getRange(1, nextCol).setValue('Device_Registered_At');
+    colDeviceRegAt = nextCol - 1;
+  }
+
+  return {
+    colNo: colNo,
+    colNama: colNama,
+    colDeviceId: colDeviceId,
+    colDeviceInfo: colDeviceInfo,
+    colDeviceRegAt: colDeviceRegAt
+  };
+}
+
+function registerDeviceGs(ss, payload) {
+  var deviceId = String(payload.deviceId || '').trim();
+  var deviceInfo = String(payload.deviceInfo || 'Perangkat').trim();
+  var namaReq = String(payload.nama || '').trim();
+  var noReq = payload.no !== undefined && payload.no !== null && String(payload.no).trim() !== '' ? String(payload.no).trim() : '';
+
+  if (!deviceId || deviceId.length < 8) {
+    return { status: 'error', message: 'ID Perangkat tidak valid.' };
+  }
+  if (!namaReq && !noReq) {
+    return { status: 'error', message: 'Nama guru/staf wajib diisi.' };
+  }
+
+  var sheet = findSheetFlexible(ss, ['Master_Guru_Staf', 'Master Guru Staf', 'Master', 'Guru', 'Staf', 'Data Guru'], ['master', 'guru', 'staf']);
+  if (!sheet) {
+    return { status: 'error', message: 'Sheet Master_Guru_Staf tidak ditemukan.' };
+  }
+
+  var cols = ensureMasterDeviceHeadersGs(sheet);
+  var rows = sheet.getDataRange().getDisplayValues();
+  if (rows.length <= 1) {
+    return { status: 'error', message: 'Data Master_Guru_Staf masih kosong.' };
+  }
+
+  var targetRowIdx = -1;
+  var targetNama = '';
+  var targetNo = '';
+  var reqLower = namaReq.toLowerCase();
+
+  for (var i = 1; i < rows.length; i++) {
+    var rowNama = String(rows[i][cols.colNama] || '').trim();
+    var rowNo = String(rows[i][cols.colNo] || '').trim();
+    var rowDevId = String(rows[i][cols.colDeviceId] || '').trim();
+
+    if (rowDevId && rowDevId === deviceId) {
+      var isSameTarget = (namaReq && rowNama.toLowerCase() === reqLower) || (!namaReq && noReq && rowNo === noReq);
+      if (!isSameTarget) {
+        return {
+          status: 'error',
+          code: 'PHONE_BOUND_OTHER',
+          message: 'HP ini sudah terdaftar permanen untuk ' + rowNama + '. Tidak dapat didaftarkan untuk guru lain.'
+        };
+      }
+    }
+
+    if (targetRowIdx === -1) {
+      if ((namaReq && rowNama.toLowerCase() === reqLower) || (!namaReq && noReq && rowNo === noReq)) {
+        targetRowIdx = i;
+        targetNama = rowNama;
+        targetNo = rowNo;
+      }
+    }
+  }
+
+  if (targetRowIdx === -1) {
+    return { status: 'error', message: 'Nama "' + (namaReq || noReq) + '" tidak ditemukan di Master_Guru_Staf.' };
+  }
+
+  var existingDev = String(rows[targetRowIdx][cols.colDeviceId] || '').trim();
+  var existingInfo = String(rows[targetRowIdx][cols.colDeviceInfo] || '').trim();
+  var existingAt = String(rows[targetRowIdx][cols.colDeviceRegAt] || '').trim();
+
+  if (existingDev && existingDev !== deviceId) {
+    return {
+      status: 'error',
+      code: 'TEACHER_BOUND_OTHER',
+      message: 'Akun ' + targetNama + ' sudah terdaftar di perangkat lain' + (existingInfo ? ' (' + existingInfo + ')' : '') + '. Hubungi Admin untuk Reset HP.'
+    };
+  }
+
+  if (existingDev === deviceId) {
+    return {
+      status: 'success',
+      alreadyRegistered: true,
+      data: {
+        no: targetNo,
+        nama: targetNama,
+        deviceId: existingDev,
+        deviceInfo: existingInfo || deviceInfo,
+        deviceRegisteredAt: existingAt
+      },
+      message: 'HP ini sudah terdaftar untuk ' + targetNama + '.'
+    };
+  }
+
+  var nowStr = Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss');
+  var sheetRow = targetRowIdx + 1;
+  sheet.getRange(sheetRow, cols.colDeviceId + 1).setValue(deviceId);
+  sheet.getRange(sheetRow, cols.colDeviceInfo + 1).setValue(deviceInfo);
+  sheet.getRange(sheetRow, cols.colDeviceRegAt + 1).setValue(nowStr);
+
+  return {
+    status: 'success',
+    data: {
+      no: targetNo,
+      nama: targetNama,
+      deviceId: deviceId,
+      deviceInfo: deviceInfo,
+      deviceRegisteredAt: nowStr
+    },
+    message: 'HP (' + deviceInfo + ') berhasil didaftarkan permanen untuk ' + targetNama + '.'
+  };
+}
+
+function resetDeviceBindingGs(ss, payload) {
+  var namaReq = String(payload.nama || '').trim();
+  var noReq = payload.no !== undefined && payload.no !== null && String(payload.no).trim() !== '' ? String(payload.no).trim() : '';
+
+  if (!namaReq && !noReq) {
+    return { status: 'error', message: 'Nama guru/staf yang akan direset wajib diisi.' };
+  }
+
+  var sheet = findSheetFlexible(ss, ['Master_Guru_Staf', 'Master Guru Staf', 'Master', 'Guru', 'Staf', 'Data Guru'], ['master', 'guru', 'staf']);
+  if (!sheet) {
+    return { status: 'error', message: 'Sheet Master_Guru_Staf tidak ditemukan.' };
+  }
+
+  var cols = ensureMasterDeviceHeadersGs(sheet);
+  var rows = sheet.getDataRange().getDisplayValues();
+  var reqLower = namaReq.toLowerCase();
+
+  for (var i = 1; i < rows.length; i++) {
+    var rowNama = String(rows[i][cols.colNama] || '').trim();
+    var rowNo = String(rows[i][cols.colNo] || '').trim();
+    if ((namaReq && rowNama.toLowerCase() === reqLower) || (!namaReq && noReq && rowNo === noReq)) {
+      var sheetRow = i + 1;
+      sheet.getRange(sheetRow, cols.colDeviceId + 1).setValue('');
+      sheet.getRange(sheetRow, cols.colDeviceInfo + 1).setValue('');
+      sheet.getRange(sheetRow, cols.colDeviceRegAt + 1).setValue('');
+      return {
+        status: 'success',
+        data: { no: rowNo, nama: rowNama },
+        message: 'Perangkat untuk ' + rowNama + ' berhasil direset. Guru dapat mendaftarkan HP barunya.'
+      };
+    }
+  }
+
+  return { status: 'error', message: 'Data "' + (namaReq || noReq) + '" tidak ditemukan di Master_Guru_Staf.' };
 }
 
 function getJadwalData(ss) {
@@ -8064,6 +8328,191 @@ export async function sendWaPersonalRemote(
   }
 }
 
+export async function registerDeviceRemote(
+  webAppUrl: string,
+  params: {
+    nama: string;
+    no?: number;
+    deviceId: string;
+    deviceInfo: string;
+  }
+): Promise<{
+  success: boolean;
+  code?: string;
+  data?: {
+    nama: string;
+    no?: number | string;
+    deviceId: string;
+    deviceInfo: string;
+    deviceRegisteredAt: string;
+  };
+  message: string;
+}> {
+  const cleanId = (params.deviceId || '').trim();
+  const cleanNama = (params.nama || '').trim();
+  const cleanInfo = (params.deviceInfo || 'Perangkat').trim();
+  const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
 
+  if (!cleanId || !cleanNama) {
+    return { success: false, message: 'Nama guru/staf dan ID perangkat wajib tersedia.' };
+  }
 
+  // Helper to update local cached master list safely
+  const applyLocalBinding = (regAt: string) => {
+    const cached = getLocalMasterData();
+    if (!cached || cached.length === 0) return;
+    const next = cached.map((m) =>
+      m.nama.trim().toLowerCase() === cleanNama.toLowerCase()
+        ? { ...m, deviceId: cleanId, deviceInfo: cleanInfo, deviceRegisteredAt: regAt }
+        : m
+    );
+    saveLocalMasterData(next);
+  };
 
+  if (!webAppUrl) {
+    applyLocalBinding(nowStr);
+    return {
+      success: true,
+      data: {
+        nama: cleanNama,
+        no: params.no,
+        deviceId: cleanId,
+        deviceInfo: cleanInfo,
+        deviceRegisteredAt: nowStr
+      },
+      message: `HP (${cleanInfo}) terdaftar secara lokal untuk ${cleanNama}.`
+    };
+  }
+
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'registerDevice',
+        nama: cleanNama,
+        no: params.no,
+        deviceId: cleanId,
+        deviceInfo: cleanInfo
+      })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json) {
+      const msg = String(json.message || '');
+      if (msg.toLowerCase().includes('aksi tidak dikenali')) {
+        return {
+          success: false,
+          code: 'SERVER_OUTDATED',
+          message: 'Code.gs di Apps Script belum diperbarui. Salin kode terbaru dari menu Pengaturan Sheets lalu Deploy > Versi Baru.'
+        };
+      }
+      if (json.status === 'success') {
+        const regAt = json.data?.deviceRegisteredAt || nowStr;
+        applyLocalBinding(regAt);
+        return {
+          success: true,
+          data: {
+            nama: json.data?.nama || cleanNama,
+            no: json.data?.no ?? params.no,
+            deviceId: json.data?.deviceId || cleanId,
+            deviceInfo: json.data?.deviceInfo || cleanInfo,
+            deviceRegisteredAt: regAt
+          },
+          message: msg || `HP berhasil didaftarkan untuk ${cleanNama}.`
+        };
+      }
+      return {
+        success: false,
+        code: json.code,
+        message: msg || 'Gagal mendaftarkan perangkat.'
+      };
+    }
+    return {
+      success: false,
+      message: `Gagal menghubungi server Apps Script (HTTP ${res.status}).`
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: `Gagal mendaftarkan HP: ${err.message || 'Error jaringan'}.`
+    };
+  }
+}
+
+export async function resetDeviceBindingRemote(
+  webAppUrl: string,
+  params: {
+    nama: string;
+    no?: number;
+    pin: string;
+  }
+): Promise<{ success: boolean; message: string }> {
+  const cleanNama = (params.nama || '').trim();
+  const clearLocalBinding = () => {
+    const cached = getLocalMasterData();
+    if (!cached || cached.length === 0) return;
+    const next = cached.map((m) =>
+      m.nama.trim().toLowerCase() === cleanNama.toLowerCase()
+        ? { ...m, deviceId: '', deviceInfo: '', deviceRegisteredAt: '' }
+        : m
+    );
+    saveLocalMasterData(next);
+  };
+
+  if (!webAppUrl) {
+    clearLocalBinding();
+    return {
+      success: true,
+      message: `Perangkat untuk ${cleanNama} berhasil direset secara lokal.`
+    };
+  }
+
+  try {
+    const res = await fetch(webAppUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'resetDeviceBinding',
+        nama: cleanNama,
+        no: params.no,
+        pin: (params.pin || '').trim()
+      })
+    });
+    const raw = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(raw); } catch {}
+    if (res.ok && json) {
+      const msg = String(json.message || '');
+      if (msg.toLowerCase().includes('aksi tidak dikenali')) {
+        return {
+          success: false,
+          message: 'Code.gs di Apps Script belum diperbarui. Salin kode terbaru dari menu Pengaturan Sheets lalu Deploy > Versi Baru.'
+        };
+      }
+      if (json.status === 'success') {
+        clearLocalBinding();
+        return {
+          success: true,
+          message: msg || `Perangkat untuk ${cleanNama} berhasil direset.`
+        };
+      }
+      return {
+        success: false,
+        message: msg || 'Gagal mereset perangkat.'
+      };
+    }
+    return {
+      success: false,
+      message: `Gagal menghubungi server Apps Script (HTTP ${res.status}).`
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      message: `Gagal mereset perangkat: ${err.message || 'Error jaringan'}.`
+    };
+  }
+}

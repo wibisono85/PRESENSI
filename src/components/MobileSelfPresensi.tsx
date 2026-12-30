@@ -20,7 +20,11 @@ import {
   recordDeviceLock,
   saveTeacherProfile,
   DEFAULT_SCHOOL_COORDS,
-  normalizeCoordinate
+  normalizeCoordinate,
+  getOrCreateDeviceId,
+  getShortDeviceInfo,
+  findTeacherByDeviceId,
+  evaluateDeviceBinding
 } from '../utils/qrAndGeoUtils';
 import { getHariFromDate, formatDateISO, formatTimeHHMM, formatLongDateIndonesian } from '../utils/dateUtils';
 import { evaluateStatus24h, parseAndFormat24hTime, timeToMinutes, minutesToTime } from '../utils/timeUtils';
@@ -86,6 +90,12 @@ interface MobileSelfPresensiProps {
   dailyKegiatanDuties?: DailyKegiatanDuty[];
   kegiatanLogs?: KegiatanLogRecord[];
   onSaveKegiatanLog?: (log: KegiatanLogRecord) => Promise<{ success: boolean; syncedToSheet: boolean; message: string; id?: string }>;
+  onRegisterDevice?: (params: {
+    nama: string;
+    no?: number;
+    deviceId: string;
+    deviceInfo: string;
+  }) => Promise<{ success: boolean; code?: string; message: string }>;
 }
 
 export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
@@ -104,7 +114,8 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
   kegiatanActiveToday = false,
   dailyKegiatanDuties = [],
   kegiatanLogs = [],
-  onSaveKegiatanLog
+  onSaveKegiatanLog,
+  onRegisterDevice
 }) => {
   const [currentCoords, setCurrentCoords] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
   const [geoStatus, setGeoStatus] = useState<'locating' | 'success' | 'error' | 'denied'>('locating');
@@ -144,6 +155,27 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
   const [absenceSavedLog, setAbsenceSavedLog] = useState<LogPresensi | null>(null);
   const [waCopied, setWaCopied] = useState<boolean>(false);
 
+  // Permanent Device Binding identity
+  const deviceId = React.useMemo(() => getOrCreateDeviceId(), []);
+  const deviceInfo = React.useMemo(() => getShortDeviceInfo(), []);
+  const boundTeacher = React.useMemo(
+    () => findTeacherByDeviceId(deviceId, masterList),
+    [deviceId, masterList]
+  );
+  const [isRegisteringDevice, setIsRegisteringDevice] = useState<boolean>(false);
+  const [deviceRegFeedback, setDeviceRegFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const requireDeviceBinding = settings.requireDeviceLock !== false;
+
+  // Lock selected teacher to boundTeacher on non-admin devices
+  useEffect(() => {
+    if (!isAdmin && requireDeviceBinding && boundTeacher) {
+      if (selectedTeacherName !== boundTeacher.nama) {
+        onSelectTeacherName(boundTeacher.nama);
+        saveTeacherProfile(boundTeacher.nama);
+      }
+    }
+  }, [isAdmin, requireDeviceBinding, boundTeacher, selectedTeacherName, onSelectTeacherName]);
+
   // Sync viewingHari if hariIni changes
   useEffect(() => {
     setViewingHari(hariIni);
@@ -165,6 +197,10 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       }
 
       if (matched) {
+        if (!isAdmin && requireDeviceBinding && boundTeacher && boundTeacher.nama.trim().toLowerCase() !== matched.nama.trim().toLowerCase()) {
+          // Do not override permanently bound teacher identity
+          return;
+        }
         onSelectTeacherName(matched.nama);
         saveTeacherProfile(matched.nama);
         setScannedViaGoogleLens(matched.nama);
@@ -172,7 +208,7 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
     } catch (e) {
       console.log('Error parsing URL params:', e);
     }
-  }, [masterList, onSelectTeacherName]);
+  }, [masterList, onSelectTeacherName, isAdmin, requireDeviceBinding, boundTeacher]);
 
   // Live digital clock
   useEffect(() => {
@@ -191,6 +227,49 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
   const teacher =
     masterList.find(m => m.nama === selectedTeacherName) ||
     masterList.find(m => cleanTeacherName(m.nama) === cleanTeacherName(selectedTeacherName));
+
+  const deviceBindingCheck = React.useMemo(
+    () =>
+      evaluateDeviceBinding({
+        deviceId,
+        selectedTeacher: teacher,
+        masterList
+      }),
+    [deviceId, teacher, masterList]
+  );
+
+  const handleRegisterCurrentDevice = async () => {
+    setDeviceRegFeedback(null);
+    if (!teacher) {
+      setDeviceRegFeedback({ ok: false, text: 'Pilih nama Anda terlebih dahulu.' });
+      return;
+    }
+    if (deviceBindingCheck.status === 'teacher_bound_other' || deviceBindingCheck.status === 'phone_bound_other') {
+      playErrorBeep();
+      setDeviceRegFeedback({ ok: false, text: deviceBindingCheck.message || 'Perangkat tidak dapat didaftarkan.' });
+      return;
+    }
+    if (!onRegisterDevice) {
+      setDeviceRegFeedback({ ok: false, text: 'Fitur pendaftaran perangkat belum tersedia.' });
+      return;
+    }
+    setIsRegisteringDevice(true);
+    const res = await onRegisterDevice({
+      nama: teacher.nama,
+      no: teacher.no,
+      deviceId,
+      deviceInfo
+    });
+    setIsRegisteringDevice(false);
+    if (res.success) {
+      saveTeacherProfile(teacher.nama);
+      playSuccessChime();
+      setDeviceRegFeedback({ ok: true, text: res.message });
+    } else {
+      playErrorBeep();
+      setDeviceRegFeedback({ ok: false, text: res.message });
+    }
+  };
 
   // Today's schedule for teacher
   const mapelHariIni = teacher ? buildMapelString(teacher, hariIni, jadwalList) : '-';
@@ -441,7 +520,14 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       return;
     }
 
-    if (settings.requireDeviceLock) {
+    if (!isAdmin && requireDeviceBinding) {
+      if (!deviceBindingCheck.allowed) {
+        setAbsenceError(
+          deviceBindingCheck.message || 'HP ini belum terdaftar untuk akun Anda. Klik "Daftarkan HP Saya" terlebih dahulu.'
+        );
+        playErrorBeep();
+        return;
+      }
       const lockCheck = checkDeviceLock(todayISO, teacher.nama);
       if (!lockCheck.allowed) {
         setAbsenceError(
@@ -728,8 +814,22 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
       }
     }
 
-    // 2. Anti-titip absen device check
-    if (settings.requireDeviceLock) {
+    // 2. Permanent Device Binding + Anti-titip absen check
+    if (!isAdmin && requireDeviceBinding) {
+      if (!deviceBindingCheck.allowed) {
+        setResultModal({
+          status: 'error',
+          title:
+            deviceBindingCheck.status === 'teacher_bound_other' || deviceBindingCheck.status === 'phone_bound_other'
+              ? 'Perangkat Tidak Cocok'
+              : 'HP Belum Terdaftar',
+          message:
+            deviceBindingCheck.message ||
+            'Daftarkan HP Anda terlebih dahulu melalui tombol "Daftarkan HP Saya" di bawah pilihan nama.'
+        });
+        playErrorBeep();
+        return;
+      }
       const lockCheck = checkDeviceLock(todayISO, teacher.nama);
       if (!lockCheck.allowed) {
         setResultModal({
@@ -978,23 +1078,30 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Identitas Guru / Staf:</span>
-          {teacher && (
-            <span className="text-[10px] font-extrabold px-2.5 py-0.5 bg-blue-50 text-blue-700 rounded-full border border-blue-200">
-              Tersimpan di Perangkat
+          {!isAdmin && requireDeviceBinding && boundTeacher ? (
+            <span className="text-[11px] font-bold text-emerald-700 flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              HP Terdaftar
             </span>
-          )}
+          ) : teacher ? (
+            <span className="text-[11px] font-semibold text-blue-700">
+              {isAdmin ? 'Mode Admin' : 'Belum Terdaftar'}
+            </span>
+          ) : null}
         </div>
 
         <div className="relative">
           <select
             value={selectedTeacherName}
+            disabled={!isAdmin && requireDeviceBinding && Boolean(boundTeacher)}
             onChange={(e) => {
+              setDeviceRegFeedback(null);
               onSelectTeacherName(e.target.value);
               saveTeacherProfile(e.target.value);
             }}
-            className="w-full appearance-none bg-slate-50 border-2 border-slate-200 hover:border-blue-400 focus:border-[#2F5597] rounded-2xl px-4 py-3.5 text-sm sm:text-base font-extrabold text-slate-900 focus:outline-none transition shadow-sm pr-10 cursor-pointer"
+            className="w-full appearance-none bg-slate-50 border-2 border-slate-200 hover:border-blue-400 focus:border-[#2F5597] rounded-2xl px-4 py-3.5 text-sm sm:text-base font-extrabold text-slate-900 focus:outline-none transition shadow-sm pr-10 cursor-pointer disabled:opacity-90 disabled:cursor-not-allowed disabled:bg-emerald-50/40 disabled:border-emerald-200"
           >
             <option value="">-- Sentuh untuk Memilih Nama Anda --</option>
             {masterList.map((t, idx) => {
@@ -1003,9 +1110,11 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
                 : t.substitutingFor && t.substitutingFor.length > 0
                 ? ` — ${t.jabatan} (+Pengganti ${t.substitutingFor.map((s) => s.guruCutiNama).join(', ')})`
                 : ` — ${t.jabatan}`;
+              const boundSuffix =
+                !isAdmin && t.deviceId && t.deviceId !== deviceId ? ' [Terdaftar di HP lain]' : '';
               return (
                 <option key={`self-opt-${t.no || idx}-${t.nama}-${idx}`} value={t.nama}>
-                  {t.nama}{subSuffix}
+                  {t.nama}{subSuffix}{boundSuffix}
                 </option>
               );
             })}
@@ -1014,6 +1123,69 @@ export const MobileSelfPresensi: React.FC<MobileSelfPresensiProps> = ({
             <ChevronDown className="w-5 h-5" />
           </div>
         </div>
+
+        {/* Permanent Device Binding Card (Unregistered / Conflict) */}
+        {!isAdmin && requireDeviceBinding && teacher && !boundTeacher && (
+          <div
+            className={`p-3.5 rounded-2xl border text-xs space-y-2.5 ${
+              deviceBindingCheck.status === 'teacher_bound_other'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : 'bg-blue-50/80 border-blue-200 text-slate-800'
+            }`}
+          >
+            {deviceBindingCheck.status === 'teacher_bound_other' ? (
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="leading-relaxed font-medium">{deviceBindingCheck.message}</span>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-start gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#2F5597] shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <span className="font-bold text-[#183153]">Daftarkan HP ini sekali saja</span> ({deviceInfo}) untuk akun{' '}
+                    <strong>{teacher.nama}</strong>. Setelah terdaftar, otomatis dipakai untuk Presensi Harian &amp; Presensi Kelas.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isRegisteringDevice}
+                  onClick={handleRegisterCurrentDevice}
+                  className="w-full py-2.5 px-4 bg-[#183153] hover:bg-[#244275] disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition"
+                >
+                  {isRegisteringDevice ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>Mendaftarkan HP...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Daftarkan HP Saya</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {deviceRegFeedback && (
+          <div
+            className={`p-3 rounded-xl border text-xs font-medium flex items-start gap-2 ${
+              deviceRegFeedback.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            {deviceRegFeedback.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <span>{deviceRegFeedback.text}</span>
+          </div>
+        )}
 
         {/* Selected Teacher Quick Summary */}
         {teacher ? (

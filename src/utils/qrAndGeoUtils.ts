@@ -430,3 +430,138 @@ export function getSavedTeacherProfile(): string {
 export function saveTeacherProfile(nama: string): void {
   localStorage.setItem(SAVED_PROFILE_KEY, nama.trim());
 }
+
+/**
+ * Permanent Device Binding (Device_ID stored in browser localStorage + Google Sheets Master_Guru_Staf).
+ * Used for both Presensi Mengajar (QR Kelas) and Presensi Hadir/Datang ke Sekolah.
+ */
+export const DEVICE_ID_STORAGE_KEY = 'smp_na_permanent_device_id_v1';
+
+export function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && existing.trim().length >= 8) {
+      return existing.trim();
+    }
+    let nextId = '';
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      nextId = `DEV-${crypto.randomUUID()}`;
+    } else {
+      const rand = () => Math.random().toString(16).slice(2, 10);
+      nextId = `DEV-${Date.now().toString(16)}-${rand()}-${rand()}`;
+    }
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, nextId);
+    return nextId;
+  } catch {
+    return 'DEV-FALLBACK-NO-STORAGE';
+  }
+}
+
+export function getShortDeviceInfo(): string {
+  if (typeof navigator === 'undefined') return 'Perangkat';
+  const ua = navigator.userAgent || '';
+  let os = 'HP/PC';
+  if (/android/i.test(ua)) os = 'Android';
+  else if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'Mac';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let browser = 'Browser';
+  if (/EdgA?|EdgiOS/i.test(ua)) browser = 'Edge';
+  else if (/SamsungBrowser/i.test(ua)) browser = 'Samsung Internet';
+  else if (/OPR|Opera/i.test(ua)) browser = 'Opera';
+  else if (/CriOS|Chrome/i.test(ua)) browser = 'Chrome';
+  else if (/FxiOS|Firefox/i.test(ua)) browser = 'Firefox';
+  else if (/Safari/i.test(ua)) browser = 'Safari';
+
+  return `${os} · ${browser}`;
+}
+
+export function findTeacherByDeviceId(
+  deviceId: string,
+  masterList: MasterGuruStaf[]
+): MasterGuruStaf | undefined {
+  const cleanId = (deviceId || '').trim();
+  if (!cleanId) return undefined;
+  return masterList.find(m => (m.deviceId || '').trim() === cleanId);
+}
+
+export type DeviceBindingStatus =
+  | 'matched'
+  | 'unregistered_both'
+  | 'phone_bound_other'
+  | 'teacher_bound_other'
+  | 'no_teacher';
+
+export interface DeviceBindingCheckResult {
+  status: DeviceBindingStatus;
+  allowed: boolean;
+  boundTeacher?: MasterGuruStaf;
+  teacherBoundInfo?: string;
+  message?: string;
+}
+
+export function evaluateDeviceBinding(params: {
+  deviceId: string;
+  selectedTeacher?: MasterGuruStaf | null;
+  masterList: MasterGuruStaf[];
+}): DeviceBindingCheckResult {
+  const cleanId = (params.deviceId || '').trim();
+  const phoneOwner = findTeacherByDeviceId(cleanId, params.masterList);
+  const target = params.selectedTeacher || undefined;
+
+  if (!target) {
+    return {
+      status: 'no_teacher',
+      allowed: false,
+      boundTeacher: phoneOwner,
+      message: phoneOwner
+        ? `Perangkat ini terdaftar atas nama ${phoneOwner.nama}.`
+        : 'Pilih nama guru/staf terlebih dahulu.'
+    };
+  }
+
+  const targetDeviceId = (target.deviceId || '').trim();
+
+  // Case 1: Phone already belongs to someone else
+  if (phoneOwner && phoneOwner.nama.trim().toLowerCase() !== target.nama.trim().toLowerCase()) {
+    return {
+      status: 'phone_bound_other',
+      allowed: false,
+      boundTeacher: phoneOwner,
+      message: `HP ini sudah terdaftar permanen untuk ${phoneOwner.nama}. Tidak dapat digunakan atas nama ${target.nama}.`
+    };
+  }
+
+  // Case 2: Both match
+  if (targetDeviceId && targetDeviceId === cleanId) {
+    return {
+      status: 'matched',
+      allowed: true,
+      boundTeacher: target
+    };
+  }
+
+  // Case 3: Target teacher is bound to a DIFFERENT phone
+  if (targetDeviceId && targetDeviceId !== cleanId) {
+    const info = target.deviceInfo ? ` (${target.deviceInfo})` : '';
+    return {
+      status: 'teacher_bound_other',
+      allowed: false,
+      boundTeacher: phoneOwner,
+      teacherBoundInfo: target.deviceInfo,
+      message: `Akun ${target.nama} sudah terdaftar di perangkat lain${info}. Jika ganti HP/browser, hubungi Admin untuk Reset HP.`
+    };
+  }
+
+  // Case 4: Neither phone nor teacher is bound yet
+  return {
+    status: 'unregistered_both',
+    allowed: false,
+    boundTeacher: undefined,
+    message: `HP ini belum terdaftar. Daftarkan HP Anda untuk akun ${target.nama} sekali saja.`
+  };
+}
+

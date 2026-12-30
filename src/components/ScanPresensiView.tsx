@@ -67,6 +67,12 @@ interface ScanPresensiViewProps {
   kegiatanJadwal?: KegiatanPengawasSlot[];
   kegiatanLogs?: KegiatanLogRecord[];
   onSaveKegiatanLog?: (log: KegiatanLogRecord) => Promise<{ success: boolean; syncedToSheet: boolean; message: string; id?: string }>;
+  onRegisterDevice?: (params: {
+    nama: string;
+    no?: number;
+    deviceId: string;
+    deviceInfo: string;
+  }) => Promise<{ success: boolean; code?: string; message: string }>;
 }
 
 export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
@@ -83,7 +89,8 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
   kegiatanPanitia = [],
   kegiatanJadwal = [],
   kegiatanLogs = [],
-  onSaveKegiatanLog
+  onSaveKegiatanLog,
+  onRegisterDevice
 }) => {
   // Navigation between methods
   const [activeMode, setActiveMode] = useState<'hp_guru' | 'kios_piket' | 'cetak_qr' | 'pengaturan_gps'>('hp_guru');
@@ -490,6 +497,7 @@ export const ScanPresensiView: React.FC<ScanPresensiViewProps> = ({
           dailyKegiatanDuties={dailyKegiatanDuties}
           kegiatanLogs={kegiatanLogs}
           onSaveKegiatanLog={onSaveKegiatanLog}
+          onRegisterDevice={onRegisterDevice}
         />
       )}
 

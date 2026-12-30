@@ -55,6 +55,8 @@ import {
   postSaveMengajar,
   deleteMengajarRemote,
   sendWaPersonalRemote,
+  registerDeviceRemote,
+  resetDeviceBindingRemote,
   WaGatewayStatus,
   sendWaReminderRemote,
   resolveAppPublicUrl
@@ -96,6 +98,7 @@ export default function App() {
   const [userRole, setUserRole] = useState<UserRole>('none');
   const isAdmin = userRole === 'admin';
   const isKurikulum = userRole === 'kurikulum';
+  const [adminSessionPin, setAdminSessionPin] = useState<string>('');
   const [isPinModalOpen, setIsPinModalOpen] = useState<boolean>(false);
 
   // App settings state
@@ -843,6 +846,7 @@ export default function App() {
         onOpenPinModal={() => setIsPinModalOpen(true)}
         onLogoutAdmin={() => {
           setUserRole('none');
+          setAdminSessionPin('');
           setActiveTab('scan_qr');
         }}
       />
@@ -851,8 +855,9 @@ export default function App() {
       <AdminPinModal
         isOpen={isPinModalOpen}
         onClose={() => setIsPinModalOpen(false)}
-        onSuccess={(role) => {
+        onSuccess={(role, pin) => {
           setUserRole(role);
+          setAdminSessionPin(role === 'admin' && pin ? pin : '');
           setIsPinModalOpen(false);
           if (role === 'kurikulum') {
             setActiveTab('jadwal');
@@ -884,6 +889,26 @@ export default function App() {
             onSaveKegiatanLog={handleSaveKegiatanLog}
             onSaveSettings={handleSaveSettings}
             onOpenPinModal={() => setIsPinModalOpen(true)}
+            onRegisterDevice={async (params) => {
+              const res = await registerDeviceRemote(settings.webAppUrl, params);
+              if (res.success && res.data) {
+                setMasterList((prev) => {
+                  const updated = prev.map((m) =>
+                    m.nama.trim().toLowerCase() === res.data!.nama.trim().toLowerCase()
+                      ? {
+                          ...m,
+                          deviceId: res.data!.deviceId,
+                          deviceInfo: res.data!.deviceInfo,
+                          deviceRegisteredAt: res.data!.deviceRegisteredAt
+                        }
+                      : m
+                  );
+                  saveLocalMasterData(updated);
+                  return updated;
+                });
+              }
+              return res;
+            }}
           />
         )}
 
@@ -994,8 +1019,34 @@ export default function App() {
             masterList={masterList}
             onUpdateMasterList={handleUpdateMasterList}
             webAppUrl={settings.webAppUrl}
+            isAdmin={isAdmin}
             onSeedMaster={handleSeedMaster}
             onReloadRemote={() => loadData(settings.webAppUrl)}
+            onResetDevice={async (teacher) => {
+              if (!isAdmin || !adminSessionPin) {
+                return {
+                  success: false,
+                  message: 'Sesi PIN Admin tidak aktif. Silakan keluar lalu Login PIN Admin kembali untuk Reset HP.'
+                };
+              }
+              const res = await resetDeviceBindingRemote(settings.webAppUrl, {
+                nama: teacher.nama,
+                no: teacher.no,
+                pin: adminSessionPin
+              });
+              if (res.success) {
+                setMasterList((prev) => {
+                  const updated = prev.map((m) =>
+                    m.nama.trim().toLowerCase() === teacher.nama.trim().toLowerCase()
+                      ? { ...m, deviceId: '', deviceInfo: '', deviceRegisteredAt: '' }
+                      : m
+                  );
+                  saveLocalMasterData(updated);
+                  return updated;
+                });
+              }
+              return res;
+            }}
           />
         )}
 
@@ -1074,6 +1125,26 @@ export default function App() {
             onDeleteMengajar={handleDeleteMengajar}
             onSaveSettings={handleSaveSettings}
             onSendWaPersonal={handleSendWaPersonal}
+            onRegisterDevice={async (params) => {
+              const res = await registerDeviceRemote(settings.webAppUrl, params);
+              if (res.success && res.data) {
+                setMasterList((prev) => {
+                  const updated = prev.map((m) =>
+                    m.nama.trim().toLowerCase() === res.data!.nama.trim().toLowerCase()
+                      ? {
+                          ...m,
+                          deviceId: res.data!.deviceId,
+                          deviceInfo: res.data!.deviceInfo,
+                          deviceRegisteredAt: res.data!.deviceRegisteredAt
+                        }
+                      : m
+                  );
+                  saveLocalMasterData(updated);
+                  return updated;
+                });
+              }
+              return res;
+            }}
             onRefreshData={async () => {
               await loadData(settings.webAppUrl);
             }}

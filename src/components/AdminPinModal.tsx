@@ -5,7 +5,7 @@ import { DEFAULT_WEB_APP_URL, verifyPinRemote } from '../utils/googleAppsScript'
 interface AdminPinModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (role: 'admin' | 'kurikulum') => void;
+  onSuccess: (role: 'admin' | 'kurikulum', pin?: string) => void;
   webAppUrl: string;
   onSaveWebAppUrl?: (url: string) => void;
 }
@@ -66,7 +66,7 @@ export const AdminPinModal: React.FC<AdminPinModalProps> = ({
       const res = await verifyPinRemote(targetUrl, trimmedPin);
       if (res.success && res.role) {
         setPinInput('');
-        onSuccess(res.role);
+        onSuccess(res.role, trimmedPin);
       } else {
         setErrorMsg(res.message || 'PIN tidak valid. Silakan coba lagi.');
       }

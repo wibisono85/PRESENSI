@@ -6,28 +6,33 @@ import { JadwalPelajaranView } from './JadwalPelajaranView';
 import { 
   Search, Plus, Edit2, Trash2, RotateCcw, Users, BookOpen, 
   Briefcase, X, Save, QrCode, CloudUpload, CloudDownload, 
-  RefreshCw, HelpCircle, CheckCircle2, AlertTriangle, Info
+  RefreshCw, HelpCircle, CheckCircle2, AlertTriangle, Info, Smartphone
 } from 'lucide-react';
 
 interface MasterDataModalProps {
   masterList: MasterGuruStaf[];
   onUpdateMasterList: (newList: MasterGuruStaf[]) => void;
   webAppUrl?: string;
+  isAdmin?: boolean;
   onSeedMaster?: () => Promise<{ success: boolean; message: string }>;
   onReloadRemote?: () => Promise<void>;
+  onResetDevice?: (teacher: MasterGuruStaf) => Promise<{ success: boolean; message: string }>;
 }
 
 export const MasterDataModal: React.FC<MasterDataModalProps> = ({
   masterList,
   onUpdateMasterList,
   webAppUrl,
+  isAdmin = false,
   onSeedMaster,
-  onReloadRemote
+  onReloadRemote,
+  onResetDevice
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [showGuide, setShowGuide] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [resettingKey, setResettingKey] = useState<string>('');
   const [syncFeedback, setSyncFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const [showRosterModal, setShowRosterModal] = useState<boolean>(false);
 
@@ -98,6 +103,24 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
       });
     } finally {
       setIsSyncing(false);
+    }
+  };
+
+  const handleResetDeviceClick = async (m: MasterGuruStaf) => {
+    if (!onResetDevice) return;
+    if (!window.confirm(`Reset perangkat terdaftar untuk ${m.nama}? Setelah direset, guru dapat mendaftarkan HP atau browser barunya.`)) {
+      return;
+    }
+    const key = `${m.no}-${m.nama}`;
+    setResettingKey(key);
+    setSyncFeedback(null);
+    try {
+      const res = await onResetDevice(m);
+      setSyncFeedback({ success: res.success, message: res.message });
+    } catch (err: any) {
+      setSyncFeedback({ success: false, message: err.message || 'Gagal mereset perangkat.' });
+    } finally {
+      setResettingKey('');
     }
   };
 
@@ -620,6 +643,7 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
                 <th className="px-3 py-3 text-center">Peran Presensi</th>
                 <th className="px-3 py-3 text-center">Kode QR ID</th>
                 <th className="px-3 py-3 text-center">No. WA</th>
+                <th className="px-3 py-3 text-center">Perangkat HP</th>
                 <th className="px-3 py-3 text-center">Sabtu</th>
                 <th className="px-3 py-3 text-center">Ahad</th>
                 <th className="px-3 py-3 text-center">Senin</th>
@@ -672,6 +696,32 @@ export const MasterDataModal: React.FC<MasterDataModalProps> = ({
                   </td>
                   <td className="px-3 py-3 text-center whitespace-nowrap font-mono text-[11px] text-slate-700 tabular-nums">
                     {m.noWa ? m.noWa : <span className="text-slate-300">-</span>}
+                  </td>
+                  <td className="px-3 py-3 text-center whitespace-nowrap">
+                    {m.deviceId ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md text-[10.5px] font-semibold"
+                          title={`ID: ${m.deviceId}${m.deviceRegisteredAt ? ` · Daftar: ${m.deviceRegisteredAt}` : ''}`}
+                        >
+                          <Smartphone className="w-3 h-3" />
+                          <span>{m.deviceInfo || 'Terdaftar'}</span>
+                        </span>
+                        {isAdmin && onResetDevice && (
+                          <button
+                            type="button"
+                            disabled={resettingKey === `${m.no}-${m.nama}`}
+                            onClick={() => handleResetDeviceClick(m)}
+                            className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-md text-[10px] font-bold transition disabled:opacity-50"
+                            title="Reset ikatan HP agar guru bisa daftar HP baru"
+                          >
+                            {resettingKey === `${m.no}-${m.nama}` ? '...' : 'Reset HP'}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[10.5px] text-slate-400">Belum daftar</span>
+                    )}
                   </td>
                   <td className="px-3 py-3 text-center text-[11px]">{m.mapelSabtu}</td>
                   <td className="px-3 py-3 text-center text-[11px]">{m.mapelAhad}</td>

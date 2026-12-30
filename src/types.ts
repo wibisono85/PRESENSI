@@ -60,6 +60,9 @@ export interface MasterGuruStaf {
   kodeGuru?: number;
   peran?: string; // 'Guru' | 'Staf' | 'Guru+Staf' | 'Guru BK' | 'Guru BK+Mengajar'
   noWa?: string; // Nomor WhatsApp aktif (contoh: 081234567890 atau 6281234567890)
+  deviceId?: string; // Permanent device UUID bound to this teacher's phone
+  deviceInfo?: string; // Concise label e.g. "Android · Chrome"
+  deviceRegisteredAt?: string; // Timestamp when phone was registered
   mapelSabtu: string;
   mapelAhad: string;
   mapelSenin: string;
